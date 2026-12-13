@@ -37,12 +37,42 @@ def encode_images(images, max_side=client.DEFAULT_IMAGE_MAX_SIDE, quality=92):
     return encoded, labels
 
 
+# The widgets of the node in the order the frontend saves them in `widgets_values` (the pictures input is a socket)
+WIDGET_ORDER = ("address", "model", "prompt", "settings", "answer")
+
+
+def put_answer_in_workflow(extra_pnginfo, unique_id, answer):
+    """Write `answer` into this node's saved widgets inside the workflow that ComfyUI is about to embed in the files.
+
+    The frontend serializes the workflow when a run is queued, before there is an answer; the save nodes then
+    embed that copy. `extra_pnginfo` is the very object they read, and this node runs before them (they need its
+    text), so changing it here puts the answer in the files made by this run. Returns True when it was written.
+    Touches nothing it does not recognise (no workflow, a node inside a subgraph, widgets saved as a dict).
+    """
+    try:
+        workflow = extra_pnginfo.get("workflow") if isinstance(extra_pnginfo, dict) else None
+        for node in (workflow or {}).get("nodes", []):
+            if isinstance(node, dict) and str(node.get("id")) == str(unique_id) and node.get("type") == "BartEasyOllama":
+                values = node.get("widgets_values")
+                if not isinstance(values, list):
+                    return False
+                index = WIDGET_ORDER.index("answer")
+                while len(values) <= index:
+                    values.append("")
+                values[index] = answer
+                return True
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return False
+
+
 class BartEasyOllama:
     """The plainest possible Ollama call: address, model, prompt, optional images, a JSON of options."""
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
+            "hidden": {"unique_id": "UNIQUE_ID", "extra_pnginfo": "EXTRA_PNGINFO"},
             "required": {
                 "address": ("STRING", {"default": client.DEFAULT_ADDRESS}),
                 "model": ("STRING", {"default": ""}),
@@ -51,16 +81,26 @@ class BartEasyOllama:
             "optional": {
                 "images": ("IMAGE",),
                 "settings": ("STRING", {"default": client.DEFAULT_SETTINGS, "multiline": True}),
+                # appended after `settings` on purpose: widgets_values are positional, so older workflows keep loading
+                "answer": ("STRING", {
+                    "default": "",
+                    "multiline": True,
+                    "tooltip": "Empty: the run asks Ollama and writes the answer here. Not empty: Ollama is skipped and this text "
+                               "is the answer. It is saved with the workflow and can be edited; the button fills it ahead of a run.",
+                }),
             },
         }
 
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("text", "debug")
-    FUNCTION = "chat"
+    FUNCTION = "execute"
     CATEGORY = "Bart's nodes/Text"
 
     @classmethod
-    def IS_CHANGED(cls, settings=client.DEFAULT_SETTINGS, **_):
+    def IS_CHANGED(cls, settings=client.DEFAULT_SETTINGS, answer="", **_):
+        if (answer or "").strip():
+            # a saved answer is what the node outputs: stable, so nothing downstream is redone for nothing
+            return hashlib.sha256(b"kept\0" + answer.encode("utf-8")).hexdigest()
         # A random seed (none, or negative) means every queue should be a new answer; a fixed one gives the
         # same answer for the same inputs, which ComfyUI may then reuse. (A linked, unknown `settings` is
         # treated as random: better one request too many than a stale answer.)
@@ -73,8 +113,10 @@ class BartEasyOllama:
         return hashlib.sha256(settings.encode("utf-8")).hexdigest()
 
     @classmethod
-    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None):
+    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None):
         # None = wired from another node, unknowable until execution
+        if answer is not None and answer.strip():
+            return True  # nothing will be sent, so the request fields do not matter
         try:
             if address is not None:
                 client.normalize_address(address)
@@ -89,6 +131,18 @@ class BartEasyOllama:
         except client.SettingsError as exc:
             return str(exc)
         return True
+
+    def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, answer="", unique_id=None,
+                extra_pnginfo=None):
+        if (answer or "").strip():
+            kept = answer.strip()
+            return {"result": (kept, f"saved answer used: {len(kept)} characters from the answer box, Ollama was not called")}
+        text, debug = self.chat(address, model, prompt, images, settings)
+        if not text:
+            return {"result": (text, debug)}
+        # the files this run makes carry the answer too (see put_answer_in_workflow); the frontend fills the box
+        put_answer_in_workflow(extra_pnginfo, unique_id, text)
+        return {"ui": {"answer": [text]}, "result": (text, debug)}
 
     def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS):
         prelude = []

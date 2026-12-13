@@ -424,6 +424,81 @@ class TestNode(WithServer):
         self.assertEqual(changed('{"seed": 0}'), changed('{"seed": 0}'))  # 0 is a fixed seed, not "none"
         self.assertNotEqual(changed(), changed())  # called without inputs (all linked): treated as random
 
+    # ---- the answer box ---------------------------------------------------------
+
+    def run_node(self, **kwargs):
+        return self.nodes.BartEasyOllama().execute(self.server.url, "m", "hi", **kwargs)
+
+    def test_an_empty_box_asks_ollama_and_hands_the_answer_to_the_frontend(self):
+        out = self.run_node()
+        self.assertEqual(out["result"][0], "A story about two heroes.")
+        self.assertEqual(out["ui"], {"answer": ["A story about two heroes."]})
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertEqual(self.run_node(answer="  \n")["ui"]["answer"], ["A story about two heroes."])  # blank = empty
+
+    def test_a_filled_box_is_the_answer_and_ollama_is_not_called(self):
+        out = self.run_node(answer="  saved text \n")
+        self.assertEqual(out["result"][0], "saved text")
+        self.assertIn("Ollama was not called", out["result"][1])
+        self.assertNotIn("ui", out)
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_failed_run_leaves_the_box_alone(self):
+        self.server.behaviour = ("status", (500, json.dumps({"error": "boom"})))
+        out = self.run_node()
+        self.assertEqual(out["result"][0], "")
+        self.assertIn("boom", out["result"][1])
+        self.assertNotIn("ui", out)
+
+    def test_validation_of_a_saved_answer(self):
+        validate = self.nodes.BartEasyOllama.VALIDATE_INPUTS
+        self.assertIs(validate(model="", prompt="", answer="x"), True)  # nothing is sent: the request does not matter
+        self.assertIn("model is empty", validate(model=" ", answer=""))
+        self.assertIn("prompt is empty", validate(prompt=" ", answer="  "))
+        self.assertTrue(validate(answer=None))  # wired from another node: unknown until execution
+
+    def test_caching_of_the_saved_answer(self):
+        changed = self.nodes.BartEasyOllama.IS_CHANGED
+        self.assertEqual(changed(answer="x"), changed(answer="x"))  # stable, whatever the seed
+        self.assertEqual(changed(client.DEFAULT_SETTINGS, answer="x"), changed('{"seed": 5}', answer="x"))
+        self.assertNotEqual(changed(answer="x"), changed(answer="y"))
+        value = changed(client.DEFAULT_SETTINGS, answer="")  # empty box + random seed: a new answer every run
+        self.assertNotEqual(value, value)
+
+    def test_the_answer_is_written_into_the_workflow_that_the_files_will_carry(self):
+        info = {"workflow": {"nodes": [
+            {"id": 3, "type": "Other", "widgets_values": ["x"]},
+            {"id": 7, "type": "BartEasyOllama", "widgets_values": ["localhost", "m", "hi", "{}", "", None]},
+        ]}}
+        out = self.run_node(unique_id="7", extra_pnginfo=info)
+        self.assertEqual(info["workflow"]["nodes"][1]["widgets_values"][4], out["result"][0])
+        self.assertEqual(info["workflow"]["nodes"][0]["widgets_values"], ["x"])  # nothing else is touched
+        # a workflow saved before the answer box existed (four values) gets it appended
+        old = {"workflow": {"nodes": [{"id": 7, "type": "BartEasyOllama", "widgets_values": ["localhost", "m", "hi", "{}"]}]}}
+        self.nodes.put_answer_in_workflow(old, 7, "text")
+        self.assertEqual(old["workflow"]["nodes"][0]["widgets_values"][4], "text")
+
+    def test_the_workflow_is_left_alone_when_it_is_not_understood(self):
+        put = self.nodes.put_answer_in_workflow
+        for info in (None, {}, {"workflow": None}, {"workflow": {"nodes": "x"}}, {"workflow": {"nodes": [None, 5]}}):
+            self.assertFalse(put(info, "7", "a"), info)
+        sub = {"workflow": {"nodes": [{"id": 7, "type": "BartEasyOllama", "widgets_values": []}]}}
+        self.assertFalse(put(sub, "5:7", "a"))  # a node inside a subgraph has a composite id
+        self.assertEqual(sub["workflow"]["nodes"][0]["widgets_values"], [])
+        as_dict = {"workflow": {"nodes": [{"id": 7, "type": "BartEasyOllama", "widgets_values": {"answer": ""}}]}}
+        self.assertFalse(put(as_dict, "7", "a"))
+        self.assertEqual(as_dict["workflow"]["nodes"][0]["widgets_values"], {"answer": ""})
+        self.assertFalse(put({"workflow": {"nodes": [{"id": 7, "type": "Other", "widgets_values": []}]}}, "7", "a"))
+
+    def test_a_saved_answer_does_not_touch_the_workflow(self):
+        info = {"workflow": {"nodes": [{"id": 7, "type": "BartEasyOllama", "widgets_values": ["a", "m", "p", "{}", "mine"]}]}}
+        self.run_node(answer="mine", unique_id="7", extra_pnginfo=info)
+        self.assertEqual(info["workflow"]["nodes"][0]["widgets_values"][4], "mine")
+
+    def test_the_answer_input_comes_after_settings(self):
+        optional = list(self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
+        self.assertEqual(optional, ["images", "settings", "answer"])
+
     def test_schema(self):
         spec = self.nodes.BartEasyOllama.INPUT_TYPES()
         self.assertEqual(list(spec["required"]), ["address", "model", "prompt"])

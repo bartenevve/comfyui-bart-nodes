@@ -508,7 +508,7 @@ The plainest way to ask a local **Ollama** something, with or without images. Ev
 | **Needs** | an Ollama server; for images a vision model (tested: `qwen3-vl:2b-instruct`, 1.9 GB) |
 | **Network** | outbound to `address` only (`POST /api/chat`, then a `GET /api/ps` for the debug text) |
 | **HTTP routes** | none |
-| **Verified** | against a real Ollama 0.40 and `qwen3-vl:2b-instruct`: three images through a real ComfyUI graph (Load Image ×3 → Batch Images → this node) with a `num_ctx` of 8192; six images (6520 prompt tokens, more than 6000) with `num_ctx` 8192; the same prompt with the context left unset, which made this server load the model with a context of 262144 and 33 GB. Requests with a `num_ctx` of 256 up to 1,000,000 are checked against a stand-in server to arrive exactly as written. **Not:** `num_ctx` above 8192 on a real model (the stand-in server proves the request is passed on, not that the machine can hold it), and remote or proxied servers. |
+| **Verified** | the saved answer (the button; a filled box skipping Ollama over four queued runs; an empty box writing its answer into the workflow embedded in a saved PNG, checked by reading the file back; the box saved and reloaded) in a real ComfyUI frontend against a stand-in Ollama that counts requests; against a real Ollama 0.40 and `qwen3-vl:2b-instruct`: three images through a real ComfyUI graph (Load Image ×3 → Batch Images → this node) with a `num_ctx` of 8192; six images (6520 prompt tokens, more than 6000) with `num_ctx` 8192; the same prompt with the context left unset, which made this server load the model with a context of 262144 and 33 GB. Requests with a `num_ctx` of 256 up to 1,000,000 are checked against a stand-in server to arrive exactly as written. **Not:** `num_ctx` above 8192 on a real model (the stand-in server proves the request is passed on, not that the machine can hold it), and remote or proxied servers. |
 
 ### Widgets
 
@@ -519,6 +519,9 @@ The plainest way to ask a local **Ollama** something, with or without images. Ev
 | `prompt` | The text. Required. |
 | `images` (optional input) | An `IMAGE`; **every frame of a batch is one image** for the model. For several pictures join them with **Batch Images** (it resizes the later ones to the first). Each is sent as a JPEG, scaled down to a long side of 2048 px first. |
 | `settings` | A JSON object, **pre-filled with Ollama's defaults and `num_ctx: 8192`**. Anything in it is passed on as written: no range is checked, so any `num_ctx` works. Empty box = no options at all. |
+| `answer` | The saved answer, an ordinary **editable** box. **Empty: the run asks Ollama and writes the answer here. Not empty: Ollama is skipped and this text is the answer** (see *The saved answer* below). |
+| **✨ Generate answer now** | Asks Ollama right now, with only this node and what feeds it (the rest of the graph is not run), and **replaces** the box with the new answer, also when it was filled. |
+| **🗑 Clear answer** | Empties the box, so the next run asks Ollama again. |
 
 The default `settings`:
 
@@ -540,6 +543,15 @@ The default `settings`:
 
 Keys that are not model options are lifted out of it: `think`, `keep_alive`, `format` and `system` go to the top level of the Ollama request, and `timeout` (seconds, default 900) and `image_max_side` (pixels, default 2048) steer the node. Everything else goes into Ollama's `options` (`seed`, `stop`, `num_batch`, ...).
 
+### The saved answer
+
+One prompt, many videos: ask once, keep the answer, reuse it.
+
+- **The box decides.** Empty: every run asks Ollama (with the default `seed: -1` a new answer each time) and writes the answer into the box. Filled: runs skip Ollama and output the box. Press **🗑 Clear answer** (or empty the box by hand), or **✨ Generate answer now**, for a new one. Edit the text by hand and your edit is what is used.
+- **It is saved with the workflow, and in the files it makes.** A workflow is copied into a file's metadata when the run is queued, which is *before* the answer exists. So the node writes its answer into that copy itself (through the hidden `EXTRA_PNGINFO` input the save nodes read), and the file carries it even when the box was empty at queue time. Open the workflow from a PNG or video, press Run: the answer is in the box, Ollama is not called, and the generation starts straight away. The separate API-format `prompt` copy that files also carry is not touched (its `answer` stays as it was queued).
+- **Queueing 10 runs.** With the box filled, all 10 reuse it. With the box empty and a **fixed** `seed` in `settings`, the first asks and the other nine come from ComfyUI's cache; with the default random seed each of the ten would ask again, so press **✨ Generate answer now** first (or run once and then queue the rest).
+- **Limits.** The answer is not written when the node is inside a subgraph (its id is composite) or when the workflow is not embedded (`--disable-metadata`). A failed request leaves the box as it was.
+
 ### Outputs
 
 | Output | Type | Meaning |
@@ -551,7 +563,7 @@ Keys that are not model options are lifted out of it: `think`, `keep_alive`, `fo
 
 - **Errors do not stop the graph.** An unreachable server, an unknown model or a refused request give an empty `text` and an `ERROR: ...` line in `debug`. Only an empty `model` or `prompt` and a settings box that is not valid JSON are refused when the graph is queued.
 - **The context size matters.** Left unset, the server picks it: the test server loaded even this 1.7B model with a context of **262144** and took **33 GB** of memory (and then a long time). With `num_ctx: 8192` the same model took 2.6 GB and answered in 20 seconds. The debug text warns when the server chose a huge context by itself, and when the prompt filled the whole `num_ctx` (Ollama then silently cuts off its start). Each image costs roughly 1000 tokens at 768×512 with Qwen3-VL.
-- **Re-running.** With a random seed (`-1`, the default, or none) every queue asks again; with a fixed `seed`, unchanged inputs reuse the previous answer (ComfyUI's cache), and a changed seed asks again.
+- **Re-running.** With the box empty and a random seed (`-1`, the default, or none) every queue asks again; with a fixed `seed`, unchanged inputs reuse the previous answer (ComfyUI's cache), and a changed seed asks again. With the box filled nothing is asked (see above).
 - A redirect from the server is not followed, and a response over 64 MB is refused. Interrupt does not stop a request in progress.
 - Not a chat: one prompt, one answer, no history.
 
