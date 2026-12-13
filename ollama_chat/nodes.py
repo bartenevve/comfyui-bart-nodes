@@ -38,7 +38,7 @@ def encode_images(images, max_side=client.DEFAULT_IMAGE_MAX_SIDE, quality=92):
 
 
 # The widgets of the node in the order the frontend saves them in `widgets_values` (the pictures input is a socket)
-WIDGET_ORDER = ("address", "model", "prompt", "settings", "answer")
+WIDGET_ORDER = ("address", "model", "prompt", "settings", "answer", "think")
 
 
 def put_answer_in_workflow(extra_pnginfo, unique_id, answer):
@@ -88,6 +88,12 @@ class BartEasyOllama:
                     "tooltip": "Empty: the run asks Ollama and writes the answer here. Not empty: Ollama is skipped and this text "
                                "is the answer. It is saved with the workflow and can be edited; the button fills it ahead of a run.",
                 }),
+                "think": (list(client.THINK_CHOICES), {
+                    "default": "default",
+                    "tooltip": "Reasoning before the answer. default: nothing is sent (the model decides, or a think in settings). "
+                               "off / on: Ollama's think false / true. low / medium / high: a level, for the models that have levels "
+                               "(gpt-oss). The test button asks the chosen model whether it works.",
+                }),
             },
         }
 
@@ -113,10 +119,12 @@ class BartEasyOllama:
         return hashlib.sha256(settings.encode("utf-8")).hexdigest()
 
     @classmethod
-    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None):
+    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None, think=None):
         # None = wired from another node, unknowable until execution
         if answer is not None and answer.strip():
             return True  # nothing will be sent, so the request fields do not matter
+        if think is not None and think not in client.THINK_CHOICES:
+            return f"think must be one of {', '.join(client.THINK_CHOICES)}"
         try:
             if address is not None:
                 client.normalize_address(address)
@@ -132,19 +140,19 @@ class BartEasyOllama:
             return str(exc)
         return True
 
-    def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, answer="", unique_id=None,
-                extra_pnginfo=None):
+    def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, answer="", think="default",
+                unique_id=None, extra_pnginfo=None):
         if (answer or "").strip():
             kept = answer.strip()
             return {"result": (kept, f"saved answer used: {len(kept)} characters from the answer box, Ollama was not called")}
-        text, debug = self.chat(address, model, prompt, images, settings)
+        text, debug = self.chat(address, model, prompt, images, settings, think)
         if not text:
             return {"result": (text, debug)}
         # the files this run makes carry the answer too (see put_answer_in_workflow); the frontend fills the box
         put_answer_in_workflow(extra_pnginfo, unique_id, text)
         return {"ui": {"answer": [text]}, "result": (text, debug)}
 
-    def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS):
+    def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, think="default"):
         prelude = []
         encoded = []
         if images is not None:
@@ -155,5 +163,5 @@ class BartEasyOllama:
                 prelude.append("images sent: " + ", ".join(labels))
             except (client.SettingsError, ValueError, TypeError, AttributeError) as exc:
                 return ("", f"ERROR: the images could not be prepared: {exc}")
-        text, debug = client.run(address, model, prompt, encoded, settings)
+        text, debug = client.run(address, model, prompt, encoded, settings, think if think in client.THINK_CHOICES else "default")
         return (text, "\n".join(prelude + [debug]) if prelude else debug)

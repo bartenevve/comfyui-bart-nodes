@@ -38,6 +38,7 @@ class FakeOllama:
         self.requests = []
         self.behaviour = ("ok", ANSWER)
         self.ps = None  # what GET /api/ps answers; None = 404
+        self.paths = {}  # path -> (status, text) for any other GET / POST (/api/tags, /api/show)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -48,6 +49,12 @@ class FakeOllama:
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length)
                 outer.requests.append({"path": self.path, "raw": raw, "headers": dict(self.headers)})
+                if self.path in outer.paths:
+                    answer = outer.paths[self.path]
+                    if callable(answer):
+                        answer = answer(json.loads(raw or b"{}"))
+                    self.reply(*answer)
+                    return
                 kind, payload = outer.behaviour
                 if kind == "ok":
                     self.reply(200, json.dumps(payload))
@@ -69,7 +76,10 @@ class FakeOllama:
                     self.connection.shutdown(socket.SHUT_RDWR)
 
             def do_GET(self):
-                if self.path == "/api/ps" and outer.ps is not None:
+                if self.path in outer.paths:
+                    outer.requests.append({"path": self.path, "raw": b"", "headers": dict(self.headers)})
+                    self.reply(*outer.paths[self.path])
+                elif self.path == "/api/ps" and outer.ps is not None:
                     self.reply(200, json.dumps(outer.ps))
                 else:
                     self.reply(404, "{}")
@@ -344,6 +354,163 @@ class TestAnswers(WithServer):
         self.assertEqual(self.server.requests, [])
 
 
+class TestThinkChoice(WithServer):
+    def test_the_choices_map_to_ollamas_think(self):
+        think = client.think_value
+        self.assertEqual([think(c) for c in ("default", None, "")], [None, None, None])
+        self.assertIs(think("off"), False)
+        self.assertIs(think("on"), True)
+        self.assertEqual([think(c) for c in ("low", "medium", "high")], ["low", "medium", "high"])
+        with self.assertRaises(client.SettingsError):
+            think("extreme")
+
+    def test_the_node_choice_is_sent_and_beats_a_think_in_the_settings(self):
+        for choice, want in (("off", False), ("on", True), ("high", "high")):
+            client.run(self.server.url, "m", "hi", (), '{"think": "low", "num_ctx": 4096}', choice)
+            body = self.server.last_body()
+            self.assertEqual(body["think"], want, choice)
+            self.assertEqual(body["options"], {"num_ctx": 4096})
+
+    def test_default_leaves_the_settings_think_alone_and_sends_nothing_otherwise(self):
+        client.run(self.server.url, "m", "hi", (), '{"think": false}', "default")
+        self.assertIs(self.server.last_body()["think"], False)
+        client.run(self.server.url, "m", "hi", (), "{}")
+        self.assertNotIn("think", self.server.last_body())
+
+    def test_a_wrong_choice_is_a_debug_error_and_sends_nothing(self):
+        text, debug = client.run(self.server.url, "m", "hi", (), "{}", "extreme")
+        self.assertEqual(text, "")
+        self.assertIn("think must be one of", debug)
+        self.assertEqual(self.server.requests, [])
+
+
+TAGS = {"models": [
+    {"name": "qwen3:4b", "size": 2_600_000_000, "modified_at": "2026-12-01T10:00:00Z",
+     "details": {"family": "qwen3", "parameter_size": "4.0B", "quantization_level": "Q4_K_M", "format": "gguf"}},
+    {"name": "llava:7b", "size": 4_700_000_000, "modified_at": "2026-11-01T10:00:00Z", "details": {"family": "llama"}},
+    {"name": "broken:1b", "size": 1, "details": {}},
+]}
+SHOWN = {
+    "qwen3:4b": {"capabilities": ["completion", "tools", "thinking"], "model_info": {"qwen3.context_length": 40960, "qwen3.block_count": 36}},
+    "llava:7b": {"capabilities": ["completion", "vision"], "model_info": {}},
+}
+
+
+class TestModelList(WithServer):
+    def serve(self, tags=TAGS, shown=SHOWN):
+        self.server.paths["/api/tags"] = (200, json.dumps(tags))
+        self.server.paths["/api/show"] = lambda body: (
+            (200, json.dumps(shown[body["model"]])) if body["model"] in shown else (500, "{}"))
+
+    def test_the_list_carries_what_each_model_can_do(self):
+        self.serve()
+        data = client.list_models(self.server.url)
+        by_name = {m["name"]: m for m in data["models"]}
+        self.assertEqual(list(by_name), ["qwen3:4b", "llava:7b", "broken:1b"])
+        qwen = by_name["qwen3:4b"]
+        self.assertEqual((qwen["family"], qwen["parameter_size"], qwen["quantization"], qwen["format"]), ("qwen3", "4.0B", "Q4_K_M", "gguf"))
+        self.assertEqual(qwen["capabilities"], ["completion", "tools", "thinking"])
+        self.assertEqual(qwen["context_length"], 40960)
+        self.assertEqual(qwen["size"], 2_600_000_000)
+        self.assertIn("vision", by_name["llava:7b"]["capabilities"])
+        self.assertIsNone(by_name["llava:7b"]["context_length"])
+        self.assertIsNone(by_name["broken:1b"]["capabilities"])  # /api/show failed: still listed, capabilities unknown
+        self.assertEqual(data["address"], self.server.url)
+        shown = [json.loads(r["raw"])["model"] for r in self.server.requests if r["path"] == "/api/show"]
+        self.assertEqual(sorted(shown), ["broken:1b", "llava:7b", "qwen3:4b"])
+
+    def test_an_older_server_without_capabilities(self):
+        self.serve(shown={"qwen3:4b": {"details": {}}, "llava:7b": {}, "broken:1b": {}})
+        self.assertTrue(all(m["capabilities"] is None for m in client.list_models(self.server.url)["models"]))
+
+    def test_the_list_is_capped(self):
+        many = {"models": [{"name": f"m{i}"} for i in range(client.MAX_MODELS + 25)]}
+        self.serve(tags=many, shown={})
+        data = client.list_models(self.server.url)
+        self.assertEqual(len(data["models"]), client.MAX_MODELS)
+        self.assertTrue(data["truncated"])
+
+    def test_a_server_that_does_not_answer_like_ollama(self):
+        self.server.paths["/api/tags"] = (200, "<html>hi</html>")
+        with self.assertRaises(ValueError):
+            client.list_models(self.server.url)
+        self.server.paths["/api/tags"] = (500, json.dumps({"error": "boom"}))
+        with self.assertRaises(ValueError) as caught:
+            client.list_models(self.server.url)
+        self.assertIn("boom", str(caught.exception))
+
+    def test_bad_addresses_are_refused(self):
+        for address in ("ftp://x", "http://user:pw@host", "http://h/?q=1"):
+            with self.assertRaises(client.SettingsError):
+                client.list_models(address)
+        self.assertEqual(self.server.requests, [])
+
+
+class TestThinkCheck(WithServer):
+    def chat(self, **message):
+        self.server.behaviour = ("ok", {**ANSWER, "message": {"role": "assistant", "content": "51", **message}})
+
+    def test_a_model_that_thinks(self):
+        self.chat(thinking="17 times 3 is 51")
+        result = client.check_think(self.server.url, "m", "on", '{"num_ctx": 4096, "seed": 5}')
+        self.assertEqual(result["verdict"], "works")
+        self.assertEqual(result["thinking_chars"], len("17 times 3 is 51"))
+        self.assertEqual(result["answer"], "51")
+        body = self.server.last_body()
+        self.assertIs(body["think"], True)
+        self.assertEqual(body["options"], {"num_ctx": 4096, "seed": 5, "num_predict": 600, "temperature": 0})
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_a_level_silently_accepted_by_a_model_that_cannot_think(self):
+        self.chat()
+        self.server.paths["/api/show"] = (200, json.dumps({"capabilities": ["completion", "vision"]}))
+        result = client.check_think(self.server.url, "m", "high")
+        self.assertEqual(result["verdict"], "unsupported")
+        self.assertIn("ignored it", result["message"])
+        self.server.paths["/api/show"] = (200, json.dumps({"capabilities": ["completion", "thinking"]}))
+        self.assertEqual(client.check_think(self.server.url, "m", "high")["verdict"], "no_thinking")  # it can, it just did not
+        self.server.paths["/api/show"] = (404, "{}")  # an older server does not say: the plain verdict stays
+        self.assertEqual(client.check_think(self.server.url, "m", "high")["verdict"], "no_thinking")
+
+    def test_accepted_but_nothing_was_thought(self):
+        self.chat()
+        self.assertEqual(client.check_think(self.server.url, "m", "on")["verdict"], "no_thinking")
+        self.assertEqual(client.check_think(self.server.url, "m", "default")["verdict"], "no_thinking")
+        self.assertNotIn("think", self.server.last_body())
+        self.assertIn("as asked", client.check_think(self.server.url, "m", "off")["message"])
+
+    def test_a_model_that_thinks_whatever_you_say(self):
+        self.chat(thinking="hmm")
+        result = client.check_think(self.server.url, "m", "off")
+        self.assertEqual(result["verdict"], "works")
+        self.assertIn("always thinks", result["message"])
+
+    def test_a_model_that_cannot_think(self):
+        self.server.behaviour = ("status", (400, json.dumps({"error": '"llava:7b" does not support thinking'})))
+        result = client.check_think(self.server.url, "llava:7b", "on")
+        self.assertEqual(result["verdict"], "unsupported")
+        self.assertIn("does not support thinking", result["message"])
+        self.assertEqual(client.check_think(self.server.url, "llava:7b", "high")["verdict"], "unsupported")
+
+    def test_a_level_the_model_does_not_know(self):
+        self.server.behaviour = ("status", (400, json.dumps({"error": 'think value "high" is not supported for this model'})))
+        result = client.check_think(self.server.url, "m", "high")
+        self.assertEqual(result["verdict"], "rejected")
+        self.assertIn("not supported for this model", result["message"])
+
+    def test_other_errors(self):
+        self.server.behaviour = ("status", (404, json.dumps({"error": "model 'x' not found"})))
+        result = client.check_think(self.server.url, "x", "on")
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("not found", result["message"])
+        with self.assertRaises(client.SettingsError):
+            client.check_think(self.server.url, " ", "on")
+        with self.assertRaises(client.SettingsError):
+            client.check_think(self.server.url, "m", "extreme")
+        with self.assertRaises(client.SettingsError):
+            client.check_think(self.server.url, "m", "on", "{broken")
+
+
 @unittest.skipUnless(HAS_IMAGING, "torch, numpy and Pillow are needed")
 class TestNode(WithServer):
     def setUp(self):
@@ -495,9 +662,19 @@ class TestNode(WithServer):
         self.run_node(answer="mine", unique_id="7", extra_pnginfo=info)
         self.assertEqual(info["workflow"]["nodes"][0]["widgets_values"][4], "mine")
 
+    def test_the_think_choice_reaches_ollama_and_a_broken_one_is_harmless(self):
+        self.run_node(think="medium")
+        self.assertEqual(self.server.last_body()["think"], "medium")
+        self.run_node(think=None)  # an old workflow saved a button's null here
+        self.assertNotIn("think", self.server.last_body())
+        validate = self.nodes.BartEasyOllama.VALIDATE_INPUTS
+        self.assertTrue(validate(think="high"))
+        self.assertIn("think must be one of", validate(think="extreme"))
+        self.assertTrue(validate(think=None))
+
     def test_the_answer_input_comes_after_settings(self):
         optional = list(self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
-        self.assertEqual(optional, ["images", "settings", "answer"])
+        self.assertEqual(optional, ["images", "settings", "answer", "think"])
 
     def test_schema(self):
         spec = self.nodes.BartEasyOllama.INPUT_TYPES()

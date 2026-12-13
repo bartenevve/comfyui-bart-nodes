@@ -39,6 +39,15 @@ TOP_LEVEL_KEYS = ("think", "keep_alive", "format", "system")
 NODE_KEYS = ("timeout", "image_max_side")
 DEFAULT_IMAGE_MAX_SIDE = 2048
 
+# The node's "think" choice. `default` sends nothing (the model, or a `think` in the settings, decides); the others set
+# Ollama's `think`: a boolean for most thinking models, a level for the ones that have levels (gpt-oss).
+THINK_CHOICES = ("default", "off", "on", "low", "medium", "high")
+THINK_LEVELS = ("low", "medium", "high")
+MAX_MODELS = 200  # the picker lists at most this many models
+SHOW_WORKERS = 4
+LIST_TIMEOUT = 8
+CHECK_TIMEOUT = 180
+
 
 class SettingsError(ValueError):
     """The address or the settings JSON cannot be used."""
@@ -104,6 +113,19 @@ def is_random_seed(options):
     """True when Ollama will choose the seed itself (none, or a negative one): every run is a new take."""
     seed = options.get("seed", -1)
     return isinstance(seed, bool) or not isinstance(seed, (int, float)) or seed < 0
+
+
+def think_value(choice):
+    """What the `think` field of the request holds for a node choice; None = send nothing."""
+    if choice in (None, "", "default"):
+        return None
+    if choice == "off":
+        return False
+    if choice == "on":
+        return True
+    if choice in THINK_LEVELS:
+        return choice
+    raise SettingsError(f"think must be one of {', '.join(THINK_CHOICES)}, got {choice!r}")
 
 
 def build_body(model, prompt, images, options, top):
@@ -215,8 +237,11 @@ def describe_response(data, options):
     return lines
 
 
-def run(address, model, prompt, images=(), settings=""):
-    """Ask Ollama. Returns (text, debug): never raises, every failure is described in `debug`."""
+def run(address, model, prompt, images=(), settings="", think="default"):
+    """Ask Ollama. Returns (text, debug): never raises, every failure is described in `debug`.
+
+    `think` is the node's choice (see THINK_CHOICES); anything but "default" replaces a `think` of the settings.
+    """
     debug = []
     try:
         base = normalize_address(address)
@@ -226,6 +251,9 @@ def run(address, model, prompt, images=(), settings=""):
         if not (prompt or "").strip():
             raise SettingsError("prompt is empty")
         options, top, node = parse_settings(settings)
+        chosen = think_value(think)
+        if chosen is not None:
+            top = {**top, "think": chosen}
         timeout = node_number(node, "timeout", DEFAULT_TIMEOUT, 1)
         body = build_body(model, prompt, images, options, top)
     except SettingsError as exc:
@@ -280,3 +308,154 @@ def run(address, model, prompt, images=(), settings=""):
             + (" The model only produced reasoning: try {\"think\": false} or a larger num_predict." if thinking else "")
         )
     return text.strip(), "\n".join(debug)
+
+
+# ---- the model list and the thinking check (for the node's picker and its test button) ------------------------
+
+def _request_json(url, body=None, timeout=LIST_TIMEOUT, limit=8 * 1024 * 1024):
+    """(status, parsed JSON or None) of a GET (no body) or a POST. An HTTP error status is returned, not raised."""
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    headers = {} if data is None else {"Content-Type": "application/json"}
+    request = urllib.request.Request(url, data=data, headers=headers, method="GET" if data is None else "POST")
+    try:
+        with _OPENER.open(request, timeout=timeout) as response:
+            status, raw = response.status, response.read(limit + 1)
+    except urllib.error.HTTPError as exc:
+        try:
+            status, raw = exc.code, exc.read(limit + 1)
+        finally:
+            exc.close()
+    if len(raw) > limit:
+        raise ValueError("the response is too large")
+    try:
+        return status, json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return status, None
+
+
+def _context_length(info):
+    """The model's own maximum context from /api/show's `model_info` (a key like `llama.context_length`)."""
+    if isinstance(info, dict):
+        for key, value in info.items():
+            if key.endswith(".context_length") and isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
+def describe_model(entry, shown):
+    """One row of the picker from a /api/tags entry and (when it could be read) its /api/show answer."""
+    details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+    shown = shown if isinstance(shown, dict) else {}
+    capabilities = shown.get("capabilities")
+    return {
+        "name": entry.get("name") or entry.get("model") or "",
+        "size": entry.get("size") if isinstance(entry.get("size"), int) else 0,
+        "modified": entry.get("modified_at") if isinstance(entry.get("modified_at"), str) else "",
+        "family": details.get("family") or "",
+        "parameter_size": details.get("parameter_size") or "",
+        "quantization": details.get("quantization_level") or "",
+        "format": details.get("format") or "",
+        # None = this server (an older Ollama) does not tell
+        "capabilities": [c for c in capabilities if isinstance(c, str)] if isinstance(capabilities, list) else None,
+        "context_length": _context_length(shown.get("model_info")),
+    }
+
+
+def list_models(address, timeout=LIST_TIMEOUT):
+    """The models of an Ollama server with what each one can do: [{name, size, family, capabilities, ...}].
+
+    `/api/tags` lists them, `/api/show` (one request per model, a few at a time) adds the capabilities
+    (vision, thinking, tools, ...) and the context length. A model whose /api/show fails is still listed.
+    """
+    import concurrent.futures
+
+    base = normalize_address(address)
+    status, data = _request_json(base + "/api/tags", timeout=timeout)
+    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("models"), list):
+        detail = data.get("error") if isinstance(data, dict) and data.get("error") else f"HTTP {status}"
+        raise ValueError(f"the server did not return a model list: {_clip(detail, 300)}")
+    entries = [e for e in data["models"] if isinstance(e, dict) and (e.get("name") or e.get("model"))][:MAX_MODELS]
+
+    def show(entry):
+        try:
+            code, body = _request_json(base + "/api/show", {"model": entry.get("name") or entry.get("model")}, timeout=timeout)
+            return body if code == 200 else None
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=SHOW_WORKERS) as pool:
+        shown = list(pool.map(show, entries))
+    return {"address": base, "models": [describe_model(e, s) for e, s in zip(entries, shown)], "truncated": len(data["models"]) > len(entries)}
+
+
+CHECK_PROMPT = "What is 17 times 3? Answer with the number only."
+
+
+def check_think(address, model, think="default", settings="", timeout=CHECK_TIMEOUT):
+    """Ask a tiny question with the chosen `think` and say what the model did with it.
+
+    Returns {verdict, message, thinking_chars, seconds, ...}. verdict: `works` (thinking came back), `no_thinking`
+    (accepted, nothing came back), `unsupported` (the model cannot think), `rejected` (this value is not accepted,
+    e.g. a level for a model that only knows on/off), `error`. The node's own settings (num_ctx, ...) are used,
+    so the model is loaded the way a real run loads it, but the answer is capped.
+    """
+    base = normalize_address(address)
+    model = (model or "").strip()
+    if not model:
+        raise SettingsError("model is empty")
+    options, top, _node = parse_settings(settings)
+    chosen = think_value(think)
+    if chosen is not None:
+        top = {**top, "think": chosen}
+    options = {**options, "num_predict": 600, "temperature": 0}
+    body = build_body(model, CHECK_PROMPT, (), options, top)
+    started = time.monotonic()
+    status, raw = post_chat(base, body, timeout)
+    seconds = round(time.monotonic() - started, 1)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    result = {"seconds": seconds, "think_sent": top.get("think"), "thinking_chars": 0}
+    if status != 200 or not isinstance(data, dict) or "error" in data:
+        error = data.get("error") if isinstance(data, dict) and data.get("error") else f"HTTP {status}"
+        text = _clip(error, 400)
+        low = str(error).lower()
+        if "support thinking" in low:  # Ollama: "<model>" does not support thinking
+            result.update(verdict="unsupported", message=f"This model cannot think: {text}")
+        elif "think" in low:  # e.g. a level the model does not know
+            result.update(verdict="rejected", message=f"Ollama refused this setting: {text}")
+        else:
+            result.update(verdict="error", message=f"The server answered with an error: {text}")
+        return result
+    message = data.get("message") if isinstance(data.get("message"), dict) else {}
+    thinking = message.get("thinking") or ""
+    result["thinking_chars"] = len(thinking)
+    result["answer"] = _clip((message.get("content") or "").strip(), 200)
+    result["eval_count"] = data.get("eval_count") if isinstance(data.get("eval_count"), int) else None
+    if thinking.strip():
+        if chosen is False:
+            result.update(verdict="works", message=f"It thought although think was off ({len(thinking)} characters): the model always thinks.")
+        else:
+            result.update(verdict="works", message=f"Works: it thought ({len(thinking)} characters) in {seconds} s.")
+    elif chosen in (None, False):
+        result.update(verdict="no_thinking", message="It answered without thinking, as asked." if chosen is False else "It answered without thinking by default.")
+    else:
+        # a level (low / medium / high) is accepted silently by a model that cannot think at all, so ask what the model can do
+        abilities = _abilities(base, model)
+        result["capabilities"] = abilities
+        if abilities is not None and "thinking" not in abilities:
+            result.update(verdict="unsupported", message="Ollama accepted the value but ignored it: this model has no thinking ability.")
+        else:
+            result.update(verdict="no_thinking", message="Accepted, but nothing was thought: the answer came back without reasoning.")
+    return result
+
+
+def _abilities(base, model):
+    """The `capabilities` of a model from /api/show, or None (an older server, or it could not be read)."""
+    try:
+        status, data = _request_json(base + "/api/show", {"model": model}, timeout=LIST_TIMEOUT)
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    capabilities = data.get("capabilities") if status == 200 and isinstance(data, dict) else None
+    return [c for c in capabilities if isinstance(c, str)] if isinstance(capabilities, list) else None

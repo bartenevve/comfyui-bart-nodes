@@ -85,6 +85,7 @@ except Exception:
 
 try:
     from .ollama_chat.nodes import BartEasyOllama
+    from .ollama_chat import routes as ollama_chat_routes  # noqa: F401  registers /easy_ollama
 
     NODE_CLASS_MAPPINGS["BartEasyOllama"] = BartEasyOllama
     NODE_DISPLAY_NAME_MAPPINGS["BartEasyOllama"] = "Bart's Easy Ollama \U0001f999"

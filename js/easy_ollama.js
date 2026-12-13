@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { openOllamaPicker } from "./bart_ollama_picker.js";
 
 const NODE_NAME = "BartEasyOllama";
 const BUTTON_LABEL = "✨ Generate answer now";
@@ -87,7 +88,68 @@ app.registerExtension({
                 answerWidget.value = "";
                 app.graph.setDirtyCanvas(true, true);
             });
+            // the model list of the server the node points at, on a screen of its own (the model field stays editable)
+            node.addWidget("button", "📋 Choose model…", null, () => {
+                const modelWidget = widgetOf(node, "model");
+                const addressWidget = widgetOf(node, "address");
+                if (!modelWidget || !addressWidget) return;
+                openOllamaPicker({
+                    address: addressWidget.value || "",
+                    current: modelWidget.value || "",
+                    onSelect: (name) => {
+                        modelWidget.value = name;
+                        if (modelWidget.callback) modelWidget.callback(name);
+                        app.graph.setDirtyCanvas(true, true);
+                    },
+                });
+            });
+
+            // asks the chosen model, with the chosen think value, whether it works
+            const status = document.createElement("div");
+            status.style.cssText = "font-size:12px;line-height:1.35;padding:2px 6px;word-break:break-word;opacity:.9;";
+            status.textContent = "Pick a think value and press 🧪 to check it with the chosen model.";
+            let testing = false;
+            const testButton = node.addWidget("button", "🧪 Test thinking", null, async () => {
+                if (testing) return;
+                const get = (name) => (widgetOf(node, name) || {}).value;
+                testing = true;
+                testButton.name = "⏳ Testing…";
+                status.style.color = "";
+                status.textContent = `Asking ${get("model") || "?"} with think = ${get("think") || "default"}…`;
+                app.graph.setDirtyCanvas(true, true);
+                try {
+                    const resp = await fetch("/easy_ollama/check_think", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ address: get("address") || "", model: get("model") || "", think: get("think") || "default", settings: get("settings") || "" }),
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok || data.error) throw new Error(data.error || "HTTP " + resp.status);
+                    const icon = { works: "✅", no_thinking: "➖", unsupported: "❌", rejected: "❌", error: "⚠" }[data.verdict] || "•";
+                    status.style.color = data.verdict === "works" ? "#7ddc8a" : data.verdict === "no_thinking" ? "#e8c76a" : "#ff8a80";
+                    status.textContent = `${icon} ${data.message}` + (data.answer ? ` (answer: ${data.answer})` : "");
+                } catch (error) {
+                    status.style.color = "#ff8a80";
+                    status.textContent = "⚠ " + String((error && error.message) || error);
+                } finally {
+                    testing = false;
+                    testButton.name = "🧪 Test thinking";
+                    app.graph.setDirtyCanvas(true, true);
+                }
+            });
+            node.addDOMWidget("easy_ollama_think_status", "status", status, { serialize: false, getMinHeight: () => 44 });
             node.setSize([Math.max(node.size[0], 360), Math.max(node.size[1], node.computeSize()[1])]);
+            return result;
+        };
+
+        // a workflow saved before the think choice existed (or by the version that had a button in its place) holds a
+        // null there: it means "default"
+        const onConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+            const result = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+            const think = widgetOf(this, "think");
+            const values = (think && think.options && think.options.values) || [];
+            if (think && !values.includes(think.value)) think.value = "default";
             return result;
         };
 
