@@ -18,6 +18,7 @@ Custom nodes for ComfyUI: smarter ways to **pick** an image (any folder, a touch
 | [**Bart's Simple concatenate 🔗**](#simple-concatenate) | `Text` | joins **any number of inputs** (text, numbers, ...) into one text; a new input appears as the last one is connected; the separator is the only setting | a ComfyUI with dynamic inputs |
 | [**Bart's Lora Selector 🎛️**](#lora-selector) | `Model` | **several LoRAs on one node**, each with a switch and a strength, chosen on a screen that shows trigger words, model family and recommended settings, with filter and search | nothing beyond ComfyUI |
 | [**Bart's Model Selector 🧩**](#model-selector) | `Model` | loads **any model file** (checkpoint, diffusion model, text encoder, VAE, CLIP vision; safetensors, ckpt, GGUF) from **whichever model folder** it lies in, chosen on a screen with **filters and the file's characteristics**; gives model, clip, vae, clip_vision as the file holds them, and the name | nothing beyond ComfyUI (GGUF needs a GGUF loader pack) |
+| [**Bart's Patch Panel 🔌**](#patch-panel) | `Utils` | ends **long wires** on one node you place next to the nodes that need them: one input and one output per line, each input **named after the input it feeds**, lines added and removed by themselves; a frontend-only node, nothing is run | nothing |
 | [**Bart's WAN Latent Trim Start 🎞️**](#wan-latent-trim-start) | `Latent` | cuts frames off the **start** of a WAN video latent **before the VAE decode**; the count is in pixel frames | nothing beyond ComfyUI |
 | [**Bart's YuE2 Model Loader / Plan Score / Generate Song 🎵**](#yue2-music-generation) | `Audio` | generates a full song from style + lyrics with [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B), with an editable ABC score in between | the `yue2` wheel and a big GPU (24GB NVIDIA, or Apple silicon slowly) |
 | [**Bart's VoxCPM Model Loader / Speak (TTS / voice clone) 🗣️**](#voxcpm-speech) | `Audio` | speaks a text with [OpenBMB VoxCPM](https://github.com/OpenBMB/VoxCPM): plain, in a **voice described in words**, or **cloned from a recording** | the `voxcpm` package and a GPU (or a lot of patience) |
@@ -205,6 +206,7 @@ Picks a video format and the frame size for a number of megapixels, and cuts the
 | **Class · category** | `FormatDetector` · `Bart's nodes/Image` |
 | **Example workflow** | [`18_format_detector.json`](example_workflows/18_format_detector.json) |
 | [`19_model_selector.json`](example_workflows/19_model_selector.json) | Model Selector: choose any model file on the picker screen, the file's name to a preview (choose a model before running) |
+| [`20_patch_panel.json`](example_workflows/20_patch_panel.json) | Patch Panel: two sources and an Empty Image, the wires ending on the panel; run it for a 96 × 64 picture |
 | **Needs** | nothing beyond ComfyUI |
 | **Network** | none |
 | **HTTP routes** | none |
@@ -728,6 +730,41 @@ Loading is ComfyUI's own: `load_checkpoint_guess_config` for checkpoints (model,
 
 ---
 
+## Patch Panel
+
+A node that only passes values on, to **end long wires next to the nodes that need them**. Without it the wire from a loader at one end of the graph crosses the whole canvas to a sampler at the other end, and changing the source means chasing it. With it, the long wires end on the panel, which you put where the consumers are.
+
+| | |
+| --- | --- |
+| **Class · category** | `BartPatchPanel` · `Bart's nodes/Utils` |
+| **Example workflow** | [`20_patch_panel.json`](example_workflows/20_patch_panel.json) |
+| **Needs** | nothing: it is a **frontend-only** node (like Reroute), with no Python part |
+| **Network** | none |
+| **HTTP routes** | none |
+| **Verified** | in a real ComfyUI frontend (1.55.14): the labels and types taken from the connections, the pairs added and dropped as links come and go, a graph with two panels in a row run for real (a 96 × 64 picture came out), the prompt checked to contain no panel and the consumer linked straight to the source, a bypassed panel, save and reload. **Not** with the Vue-nodes mode of the frontend, on a phone, or inside a subgraph. |
+
+### How to use it
+
+1. Add it (search *Patch Panel*). It starts with one pair: an input on the left, an output on the right.
+2. **Wire the outputs to the inputs that need a value.** Each input of the panel is renamed to **the name of the input its output feeds** (`width`, `positive`, `seed` ...), and takes its type and colour.
+3. Drag the panel next to the nodes that need the values, and plug the long wires from the sources into the panel's inputs. (The other order works too: sources first, then the outputs.)
+4. To use another source later, move only the wire on the panel.
+
+The panel keeps **one free pair after the last used one**: plugging into the free pair adds another, and free pairs at the end are removed. A pair counts as used when either side has a wire. Up to 64 pairs.
+
+### How it works
+
+It is a *virtual* node, like Reroute and Primitive: it is **not in the prompt sent to the server**. When the graph is queued the frontend follows each wire through the panel (input *n* to output *n*), so the consumer is linked straight to the source and nothing runs in between. That is also why it works with every type, and why it adds no model, no cache entry and no delay.
+
+### Notes and limits
+
+- A name shows what the first wire of that output feeds; with several wires it reads `width +1`. If you rename an input on the consumer afterwards, the panel updates when a wire of the panel changes.
+- With panels in a row (a panel into a panel) the names pass along from the last one.
+- A workflow that holds a panel needs this pack to load: without it ComfyUI reports a missing node.
+- It is a wire, not a switch: it does not choose between sources.
+
+---
+
 ## WAN Latent Trim Start
 
 Cuts frames off the **start** of a WAN video latent **before the VAE decode**, with the count in **pixel frames** (the unit you see in the finished video).
@@ -946,7 +983,7 @@ The examples were loaded back into a real ComfyUI frontend (01-05 and 09-13) and
 
 ## Tests
 
-The logic is covered by unit tests (450+; they need no ComfyUI and no network, and the ones that need torch skip themselves without it): file selection and the sequential / increment rules (including the edit-serial handshake with the frontend), the shared image decoding (truncated, 16-bit, palette, EXIF and animated files, compared with the loaders it replaced), booru position selection, the download layer (against a local HTTP server: size and signature checks, redirects that leave the site, the cache limit, transient versus permanent failures) and the backends' parsers (Gelbooru HTML, Moebooru / dapi JSON), `IS_CHANGED` of every node called the way ComfyUI calls it, the 52prompts JavaScript interpreter (against inline fixtures, including its memory limits), the YuE2 helpers, the MiniMax H3 wrapper (against a faked Ollama) with its URL and option validation, the Image Picker's path safety / folder listing / thumbnail generation (also with many threads at once), the latent trim's frame math (and, with torch installed, the node against real tensors), the crop box clamping and, under `node` when installed, the crop editor's drag geometry, and the anatomy filter's verdict parsing and Ollama client (against a mocked server), the VoxCPM nodes (against a stand-in `voxcpm` package), the Model Selector (headers of every kind of model file, the folder scan, the loading per kind against stand-ins, GGUF), Format Detector (formats, sizes for every format at many megapixel values, the crop box, the node against real tensors), Simple concatenate (the text conversion and joining), the Lora Selector (LoRA headers and sidecars, notes, the stack, and the node against stand-ins for `comfy`), and Easy Ollama (against a local stand-in server that records what arrives, including requests with a `num_ctx` from 256 to 1,000,000, the think values, the model list with its abilities and the thinking check's verdicts).
+The logic is covered by unit tests (450+; they need no ComfyUI and no network, and the ones that need torch skip themselves without it): file selection and the sequential / increment rules (including the edit-serial handshake with the frontend), the shared image decoding (truncated, 16-bit, palette, EXIF and animated files, compared with the loaders it replaced), booru position selection, the download layer (against a local HTTP server: size and signature checks, redirects that leave the site, the cache limit, transient versus permanent failures) and the backends' parsers (Gelbooru HTML, Moebooru / dapi JSON), `IS_CHANGED` of every node called the way ComfyUI calls it, the 52prompts JavaScript interpreter (against inline fixtures, including its memory limits), the YuE2 helpers, the MiniMax H3 wrapper (against a faked Ollama) with its URL and option validation, the Image Picker's path safety / folder listing / thumbnail generation (also with many threads at once), the latent trim's frame math (and, with torch installed, the node against real tensors), the crop box clamping and, under `node` when installed, the crop editor's drag geometry, and the anatomy filter's verdict parsing and Ollama client (against a mocked server), the VoxCPM nodes (against a stand-in `voxcpm` package), the Model Selector (headers of every kind of model file, the folder scan, the loading per kind against stand-ins, GGUF), Format Detector (formats, sizes for every format at many megapixel values, the crop box, the node against real tensors), Simple concatenate (the text conversion and joining), the Lora Selector (LoRA headers and sidecars, notes, the stack, and the node against stand-ins for `comfy`), the Patch Panel's pair counting, naming and typing (under `node` when installed), and Easy Ollama (against a local stand-in server that records what arrives, including requests with a `num_ctx` from 256 to 1,000,000, the think values, the model list with its abilities and the thinking check's verdicts).
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -1007,6 +1044,7 @@ latenttrim/              WAN Latent Trim Start
 yue2/                    YuE2 nodes
   selection.py           pure logic: VAE choices, generate() kwargs, token budgets
   nodes.py               YuE2ModelLoader, YuE2Plan, YuE2Generate; pipeline cache, ABC/audio I/O
+js/patch_panel.js          Patch Panel (frontend only; no Python part); js/bart_patch_panel_logic.js holds its decisions
 model_selector/           Model Selector (`ModelSelector`)
   model_info.py          safetensors / GGUF headers, the kind, family, precision and parameters of a file (no torch)
   files.py               finding the model files of every folder, ids, resolving them safely
@@ -1049,6 +1087,7 @@ CONTRIBUTING.md          how to add a node sub-package, and the documentation te
 - The 52prompts node depends on the shape of the site's generator scripts; a rewrite outside the supported JavaScript subset needs `prompts52/jsmini.py` extended (it fails loudly).
 - The Lora Selector has been run with ComfyUI's real LoRA code on a tiny stand-in network, not on a real checkpoint (none was installed here); the application itself is ComfyUI's `load_lora_for_models`, driven in the same way as the stock Load LoRA.
 - The Model Selector has loaded one real file (a tiny pixel-space VAE); checkpoints, diffusion models, text encoders, CLIP vision and GGUF through a real loader pack are covered by stand-ins and header-shaped sample files, not real downloads.
+- The Patch Panel has been tried in the classic canvas of one frontend version (1.55.14); the Vue-nodes mode and subgraphs have not been tried.
 - Easy Ollama has been run against one small vision model; with the context left unset the server's own choice (here 262144, 33 GB) is not something the node can prevent, only report: keep `num_ctx` in the settings.
 - The VoxCPM nodes have been run only against a stand-in `voxcpm` package: no audio from the real package and weights has been produced by this pack, and the package's pinned dependencies (gradio 6, datasets 3, Python < 3.13) may not fit your ComfyUI environment.
 - The YuE2 nodes have run end to end on Apple MPS (slow: ~13 min for a 98 s track) but not on CUDA, and not inside a ComfyUI graph with the real `yue2` package installed.
