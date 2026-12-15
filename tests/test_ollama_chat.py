@@ -662,6 +662,27 @@ class TestNode(WithServer):
         self.run_node(answer="mine", unique_id="7", extra_pnginfo=info)
         self.assertEqual(info["workflow"]["nodes"][0]["widgets_values"][4], "mine")
 
+    def test_the_switch_off_asks_every_time_and_the_new_answer_replaces_the_box(self):
+        info = {"workflow": {"nodes": [{"id": 7, "type": "BartEasyOllama", "widgets_values": ["a", "m", "p", "{}", "old text", "default"]}]}}
+        out = self.run_node(answer="old text", use_answer=False, unique_id="7", extra_pnginfo=info)
+        self.assertEqual(out["result"][0], "A story about two heroes.")
+        self.assertEqual(out["ui"], {"answer": ["A story about two heroes."]})  # the frontend puts it in the box
+        self.assertEqual(info["workflow"]["nodes"][0]["widgets_values"][4], "A story about two heroes.")  # and the files carry it
+        self.assertEqual(len(self.server.requests), 1)
+        # on (or an old workflow's null): the box is used
+        for value in (True, None):
+            self.assertEqual(self.run_node(answer="old text", use_answer=value)["result"][0], "old text")
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_the_switch_in_validation_and_caching(self):
+        validate = self.nodes.BartEasyOllama.VALIDATE_INPUTS
+        self.assertIs(validate(model="", answer="x", use_answer=True), True)
+        self.assertIn("model is empty", validate(model="", answer="x", use_answer=False))  # the box is ignored: the request counts
+        changed = self.nodes.BartEasyOllama.IS_CHANGED
+        self.assertEqual(changed(answer="x", use_answer=True), changed(answer="x", use_answer=True))
+        value = changed(client.DEFAULT_SETTINGS, answer="x", use_answer=False)  # random seed: asks every run
+        self.assertNotEqual(value, value)
+
     def test_the_think_choice_reaches_ollama_and_a_broken_one_is_harmless(self):
         self.run_node(think="medium")
         self.assertEqual(self.server.last_body()["think"], "medium")
@@ -674,7 +695,7 @@ class TestNode(WithServer):
 
     def test_the_answer_input_comes_after_settings(self):
         optional = list(self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
-        self.assertEqual(optional, ["images", "settings", "answer", "think"])
+        self.assertEqual(optional, ["images", "settings", "answer", "think", "use_answer"])
 
     def test_schema(self):
         spec = self.nodes.BartEasyOllama.INPUT_TYPES()

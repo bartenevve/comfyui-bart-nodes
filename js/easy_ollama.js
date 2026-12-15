@@ -71,6 +71,7 @@ app.registerExtension({
                     const sub = subPrompt(output, node.id);
                     if (!sub) throw new Error("this node is muted, bypassed or not in the graph");
                     sub[String(node.id)].inputs.answer = "";
+                    sub[String(node.id)].inputs.use_answer = true; // the button always makes a new answer, whatever the switch says
                     const queued = await api.queuePrompt(0, { output: sub, workflow });
                     if (!queued || !queued.prompt_id) throw new Error("the server did not accept the run");
                     await finished(queued.prompt_id);
@@ -150,6 +151,9 @@ app.registerExtension({
             const think = widgetOf(this, "think");
             const values = (think && think.options && think.options.values) || [];
             if (think && !values.includes(think.value)) think.value = "default";
+            // an older workflow holds a button's null where the switch now sits: that must not turn the answer off
+            const use = widgetOf(this, "use_answer");
+            if (use && typeof use.value !== "boolean") use.value = true;
             return result;
         };
 

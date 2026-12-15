@@ -94,6 +94,11 @@ class BartEasyOllama:
                                "off / on: Ollama's think false / true. low / medium / high: a level, for the models that have levels "
                                "(gpt-oss). The test button asks the chosen model whether it works.",
                 }),
+                "use_answer": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "On: a filled answer box is the answer and Ollama is skipped. Off: the box is not used, every run asks "
+                               "Ollama and the new answer replaces what was in the box.",
+                }),
             },
         }
 
@@ -103,8 +108,8 @@ class BartEasyOllama:
     CATEGORY = "Bart's nodes/Text"
 
     @classmethod
-    def IS_CHANGED(cls, settings=client.DEFAULT_SETTINGS, answer="", **_):
-        if (answer or "").strip():
+    def IS_CHANGED(cls, settings=client.DEFAULT_SETTINGS, answer="", use_answer=True, **_):
+        if use_answer is not False and (answer or "").strip():
             # a saved answer is what the node outputs: stable, so nothing downstream is redone for nothing
             return hashlib.sha256(b"kept\0" + answer.encode("utf-8")).hexdigest()
         # A random seed (none, or negative) means every queue should be a new answer; a fixed one gives the
@@ -119,9 +124,9 @@ class BartEasyOllama:
         return hashlib.sha256(settings.encode("utf-8")).hexdigest()
 
     @classmethod
-    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None, think=None):
+    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None, think=None, use_answer=None):
         # None = wired from another node, unknowable until execution
-        if answer is not None and answer.strip():
+        if use_answer is not False and answer is not None and answer.strip():
             return True  # nothing will be sent, so the request fields do not matter
         if think is not None and think not in client.THINK_CHOICES:
             return f"think must be one of {', '.join(client.THINK_CHOICES)}"
@@ -141,8 +146,8 @@ class BartEasyOllama:
         return True
 
     def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, answer="", think="default",
-                unique_id=None, extra_pnginfo=None):
-        if (answer or "").strip():
+                use_answer=True, unique_id=None, extra_pnginfo=None):
+        if use_answer is not False and (answer or "").strip():
             kept = answer.strip()
             return {"result": (kept, f"saved answer used: {len(kept)} characters from the answer box, Ollama was not called")}
         text, debug = self.chat(address, model, prompt, images, settings, think)
