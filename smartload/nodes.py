@@ -35,6 +35,10 @@ class SmartLoadImage:
     RETURN_NAMES = ("IMAGE", "MASK", "width", "height", "filename")
     FUNCTION = "load_image"
     CATEGORY = "Bart's nodes/Image"
+    # Image Picker's fixed mode has the same crop editor (and more). The node stays registered so saved
+    # workflows keep loading; DEPRECATED only hides it from the node search and puts a badge on it.
+    DEPRECATED = True
+    DESCRIPTION = "Deprecated: use Bart's Image Picker (Fixed mode, the Crop button), which has the same crop editor."
 
     def load_image(self, image, crop_x, crop_y, crop_width, crop_height, aspect_lock="free", snap_to="1"):
         image_path = folder_paths.get_annotated_filepath(image)

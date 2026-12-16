@@ -5,6 +5,7 @@ import folder_paths
 import torch
 
 from .. import imageload
+from ..smartload.selection import ASPECT_LOCKS, MAX_PIXELS, SNAPS, clamp_box
 from .selection import (
     IMAGE_EXTENSIONS,
     MODES,
@@ -35,6 +36,7 @@ def resolve_image(value):
 class ImagePicker:
     @classmethod
     def INPUT_TYPES(cls):
+        crop = ("INT", {"default": 0, "min": 0, "max": MAX_PIXELS})
         return {
             # A plain string rather than a combo: the combo would have to list
             # every file (and subfolder) up front, and ComfyUI rejects a value
@@ -50,6 +52,15 @@ class ImagePicker:
                 "seed": ("INT", {"default": 0, "min": 0, "max": MAX_SEED, "control_after_generate": True}),
                 # fresh on every hand edit of `image` (written by the frontend): see selection.resolve_filenames
                 "edit_serial": ("STRING", {"default": ""}),
+                # the crop of the fixed mode, in pixels of the ORIGINAL image (as in Smart Load Image):
+                # width or height 0 = keep everything. Random / sequential load whole images.
+                "crop_x": crop,
+                "crop_y": crop,
+                "crop_width": crop,
+                "crop_height": crop,
+                # helpers of the on-node crop editor (the numbers above are what counts)
+                "aspect_lock": (ASPECT_LOCKS, {"default": "free"}),
+                "snap_to": ([str(step) for step in SNAPS], {"default": "1"}),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
@@ -70,7 +81,10 @@ class ImagePicker:
             raise FileNotFoundError(f"no images in the {mode} folder: {clean_subfolder(folder) or '(input folder)'}")
         return files
 
-    def load_image(self, image, mode="fixed", folder="", include_subfolders=False, seed=0, edit_serial="", unique_id=None):
+    def load_image(
+        self, image, mode="fixed", folder="", include_subfolders=False, seed=0, edit_serial="",
+        crop_x=0, crop_y=0, crop_width=0, crop_height=0, aspect_lock="free", snap_to="1", unique_id=None,
+    ):
         mode = mode if mode in MODES else "fixed"
         next_image = None
         if mode == "fixed":
@@ -82,7 +96,10 @@ class ImagePicker:
                 pool, mode, (image or "").replace("\\", "/").strip(), seed, unique_id, pool_key, edit_serial or ""
             )
         path = resolve_image(value)
-        rgb, mask = imageload.load_frames(path)
+        box = None
+        if mode == "fixed":  # a crop is for one chosen picture; every file of a pool has its own size
+            box = lambda width, height: clamp_box(crop_x, crop_y, crop_width, crop_height, width, height)  # noqa: E731
+        rgb, mask = imageload.load_frames(path, box=box)
         image_out = torch.from_numpy(rgb)
         mask_out = torch.from_numpy(mask)
 
@@ -94,7 +111,10 @@ class ImagePicker:
         return {"ui": ui, "result": (image_out, mask_out, loaded, width, height, loaded.rpartition("/")[0])}
 
     @classmethod
-    def IS_CHANGED(cls, image=None, mode="fixed", folder="", include_subfolders=False, seed=0, **_):
+    def IS_CHANGED(
+        cls, image=None, mode="fixed", folder="", include_subfolders=False, seed=0,
+        crop_x=0, crop_y=0, crop_width=0, crop_height=0, **_
+    ):
         if mode == "sequential":
             return float("nan")  # stateful: every run moves on
         try:
@@ -106,6 +126,8 @@ class ImagePicker:
         digest = hashlib.sha256(image.encode("utf-8"))
         with open(path, "rb") as handle:
             digest.update(handle.read())
+        if mode == "fixed":
+            digest.update(f"|{crop_x},{crop_y},{crop_width},{crop_height}".encode("utf-8"))
         return digest.hexdigest()
 
     @classmethod
@@ -120,11 +142,6 @@ class ImagePicker:
             return True
         if image is None:
             return True
-        try:
-            resolve_image(image)
-        except (PathError, FileNotFoundError) as exc:
-            return str(exc)
-        return True
         try:
             resolve_image(image)
         except (PathError, FileNotFoundError) as exc:

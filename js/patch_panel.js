@@ -1,4 +1,4 @@
-// Bart's Patch Panel: a node with one input and one output per line that does nothing but pass the value on, so that the
+// Bart's Patchpanel: a node with one input and one output per line that does nothing but pass the value on, so that the
 // long wires can end on one node that sits next to the nodes that need them. Each input is named after the input its
 // output is wired to; a free pair is always kept at the end (it grows and shrinks by itself); a pair takes the type of what
 // is plugged into it.
@@ -109,7 +109,7 @@ app.registerExtension({
         }
 
         LiteGraph.registerNodeType(NODE_TYPE, PatchPanel);
-        PatchPanel.title = "Bart's Patch Panel 🔌";
+        PatchPanel.title = "Bart's Patchpanel 🔌";
         PatchPanel.category = "Bart's nodes/Utils";
         PatchPanel.title_mode = LiteGraph.NORMAL_TITLE;
     },

@@ -43,6 +43,17 @@ def upright(frame):
     return lenient(ImageOps.exif_transpose, frame)
 
 
+def upright_size(path):
+    """(width, height) of the first frame as the loaders deliver it (EXIF rotation applied), read from the header only."""
+    with open_image(path) as img:
+        width, height = img.size
+        try:
+            orientation = img.getexif().get(0x0112)
+        except Exception:  # a damaged EXIF block: the loaders treat it as "no rotation" too
+            orientation = None
+    return (height, width) if orientation in (5, 6, 7, 8) else (width, height)
+
+
 def eight_bit(frame):
     """16-bit grayscale (a depth map, a medical scan) scaled down to 8 bits.
 

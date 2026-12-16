@@ -140,6 +140,11 @@ const STYLE = `
 .bgal-icon{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:calc(var(--bgal-size,160px)*.42)}
 .bgal-name{font-size:12px;line-height:1.25;padding:0 6px 6px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;
   -webkit-box-orient:vertical;word-break:break-all}
+.bgal-cell.picked{border-color:#4aa3ff}
+.bgal-badge{position:absolute;top:4px;right:4px;min-width:26px;height:26px;padding:0 5px;box-sizing:border-box;border-radius:13px;
+  background:#1d4f86;border:2px solid #4aa3ff;color:#fff;font-size:14px;font-weight:600;line-height:22px;display:none;
+  align-items:center;justify-content:center}
+.bgal-cell.picked .bgal-badge{display:flex}
 .bgal-note{grid-column:1/-1;padding:24px;text-align:center;opacity:.7}
 .bgal-foot{padding:6px 12px calc(6px + env(safe-area-inset-bottom));font-size:12px;opacity:.75;border-top:1px solid #333}
 `;
@@ -164,10 +169,25 @@ function el(tag, className, text) {
  * gets the chosen one. `folder` (optional) is the folder to open at instead of the current image's.
  * With `onUseFolder(subfolder)` the header gets a "Use this folder" button (for nodes that choose
  * from a whole folder). Returns { close }.
+ *
+ * With `multiple` a tap toggles an image instead of choosing it: the chosen ones are numbered in the order
+ * they were tapped, stay chosen across folders, and every change is reported at once through
+ * `onChange(paths)` (closing the gallery keeps them; "Done" is only a way to close). `selected` is the list it
+ * starts with, `max` (0 = no limit) how many may be chosen.
  */
 let openGallery = null;
 
-export function openImageGallery({ current = "", title = "Choose an image", onSelect, folder = null, onUseFolder = null }) {
+export function openImageGallery({
+    current = "",
+    title = "Choose an image",
+    onSelect,
+    folder = null,
+    onUseFolder = null,
+    multiple = false,
+    selected = [],
+    max = 0,
+    onChange = null,
+}) {
     // a second press on the (still focused) button must not stack another gallery on the first
     if (openGallery) openGallery.close();
     injectStyle();
@@ -189,6 +209,8 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
         visible: [],
         rendered: 0,
         loading: false,
+        selection: multiple ? [...selected] : [],
+        shown: 0,
     };
 
     // ---- DOM --------------------------------------------------------------
@@ -248,9 +270,18 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
     const tools = el("div", "bgal-tools");
     tools.append(search, sort, sizeBox);
 
+    const doneButton = el("button", "bgal-btn on", "✓ Done");
+    const clearButton = el("button", "bgal-btn", "✕ Clear");
+    const allButton = el("button", "bgal-btn", "☑ All shown");
+    for (const button of [doneButton, clearButton, allButton]) button.type = "button";
+    const multiBar = el("div", "bgal-tools");
+    multiBar.append(doneButton, allButton, clearButton);
+
     const grid = el("div", "bgal-grid");
     const foot = el("div", "bgal-foot");
-    panel.append(head, tools, grid, foot);
+    panel.append(head, tools);
+    if (multiple) panel.append(multiBar);
+    panel.append(grid, foot);
     overlay.appendChild(panel);
 
     // ---- behaviour --------------------------------------------------------
@@ -315,7 +346,8 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
             });
         } else {
             const path = joinPath(state.subfolder, item.name);
-            if (path === state.currentPath) cell.classList.add("current");
+            if (!multiple && path === state.currentPath) cell.classList.add("current");
+            cell.dataset.path = path;
             const img = el("img");
             img.loading = "lazy";
             img.decoding = "async";
@@ -329,13 +361,71 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
                 thumb.appendChild(el("div", "bgal-icon", "⚠️"));
             });
             thumb.appendChild(img);
-            cell.addEventListener("click", (event) => {
-                if (!guarded() && event.detail <= 1) choose(path);
-            });
+            if (multiple) {
+                thumb.appendChild(el("div", "bgal-badge"));
+                cell.addEventListener("click", (event) => {
+                    if (!guarded() && event.detail <= 1) toggle(path);
+                });
+            } else {
+                cell.addEventListener("click", (event) => {
+                    if (!guarded() && event.detail <= 1) choose(path);
+                });
+            }
         }
         cell.append(thumb, name);
+        if (multiple && cell.dataset.path) paintCell(cell); // after the badge is in the cell
         return cell;
     }
+
+    // ---- multiple choice: the numbered badges and the changes reported to the node ----
+    function paintCell(cell) {
+        const index = state.selection.indexOf(cell.dataset.path);
+        cell.classList.toggle("picked", index >= 0);
+        const badge = cell.querySelector(".bgal-badge");
+        if (badge) badge.textContent = index >= 0 ? String(index + 1) : "";
+    }
+    function selectionChanged() {
+        for (const cell of grid.querySelectorAll(".bgal-cell[data-path]")) paintCell(cell);
+        doneButton.textContent = "✓ Done (" + state.selection.length + ")";
+        showFoot();
+        if (onChange) onChange([...state.selection]);
+    }
+    function addToSelection(paths) {
+        let added = 0;
+        for (const path of paths) {
+            if (state.selection.includes(path)) continue;
+            if (max && state.selection.length >= max) break;
+            state.selection.push(path);
+            added++;
+        }
+        return added;
+    }
+    function toggle(path) {
+        const index = state.selection.indexOf(path);
+        if (index >= 0) {
+            state.selection.splice(index, 1);
+        } else if (!addToSelection([path])) {
+            foot.textContent = "At most " + max + " images - tap a numbered one to drop it";
+            return;
+        }
+        selectionChanged();
+    }
+    doneButton.addEventListener("click", () => {
+        if (!guarded()) close();
+    });
+    clearButton.addEventListener("click", () => {
+        if (guarded() || !state.selection.length) return;
+        state.selection = [];
+        selectionChanged();
+    });
+    allButton.addEventListener("click", () => {
+        if (guarded()) return;
+        const shown = state.visible.filter((item) => item.kind === "file").map((item) => joinPath(state.subfolder, item.name));
+        const missing = shown.filter((path) => !state.selection.includes(path));
+        const added = addToSelection(missing);
+        selectionChanged();
+        if (added < missing.length) foot.textContent = "At most " + max + " images - the rest of this folder was not added";
+    });
 
     function appendMore() {
         if (state.rendered >= state.visible.length) return;
@@ -376,12 +466,20 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
             );
             while (currentIndex >= state.rendered && state.rendered < state.visible.length) appendMore();
         }
+        state.shown = files.length;
+        showFoot();
+    }
+
+    function showFoot() {
+        const query = state.query.trim();
         foot.textContent =
             state.files.length + " image" + (state.files.length === 1 ? "" : "s") +
             (state.folders.length ? " · " + state.folders.length + " folder" + (state.folders.length === 1 ? "" : "s") : "") +
-            (query ? " · " + files.length + " shown" : "") +
+            (query ? " · " + state.shown + " shown" : "") +
             (state.truncated ? " · list cut off, use search or subfolders" : "") +
-            (state.currentPath ? " · selected: " + state.currentPath : "");
+            (multiple
+                ? " · " + state.selection.length + " chosen" + (max ? " of " + max : "")
+                : state.currentPath ? " · selected: " + state.currentPath : "");
     }
 
     function renderCrumbs() {
@@ -474,7 +572,11 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
             return;
         }
         if (closed) return;  // closed (Esc, X) while the upload ran: nothing is selected behind the user's back
-        if (uploaded.length === 1) choose(uploaded[0]);
+        if (multiple) {
+            // the uploaded images join the choice, and the folder is listed again so they show up
+            addToSelection(uploaded);
+            go(state.subfolder).then(selectionChanged);
+        } else if (uploaded.length === 1) choose(uploaded[0]);
         else go(state.subfolder);
     });
 
@@ -482,6 +584,7 @@ export function openImageGallery({ current = "", title = "Choose an image", onSe
     panel.tabIndex = -1;
     panel.focus({ preventScroll: true });  // so Enter on the button that opened it doesn't open another
     openGallery = { close };
+    doneButton.textContent = "✓ Done (" + state.selection.length + ")";
     go(state.subfolder);
     return { close };
 }

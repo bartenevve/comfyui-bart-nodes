@@ -16,7 +16,7 @@ selection = module("smartload.selection")
 HAS_TORCH = importlib.util.find_spec("torch") is not None
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS_FILE = os.path.join(ROOT, "js", "smart_load_image.js")
+JS_FILE = os.path.join(ROOT, "js", "bart_crop_editor.js")
 
 
 class TestClampBox(unittest.TestCase):
@@ -54,24 +54,20 @@ class TestWidgetChoices(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestFrontendGeometry(unittest.TestCase):
-    """The crop editor's drag math lives in the JS file; run it under node."""
+    """The crop editor's drag math lives in js/bart_crop_editor.js; run it under node."""
 
     def test_geometry(self):
-        with open(JS_FILE, encoding="utf-8") as handle:
-            source = handle.read()
-        start = source.index("const clamp =")
-        end = source.index("app.registerExtension")
         script = (
-            "const MIN_SIDE = 8;\n"
+            'import { dragBox, fitBox, placeBox, ratioOf, snapPair } from "./editor.mjs";\n'
             "let failures = 0;\n"
             "const eq = (got, want, label) => { if (JSON.stringify(got) !== JSON.stringify(want)) "
             "{ failures++; console.log('FAIL', label, JSON.stringify(got), '!=', JSON.stringify(want)); } };\n"
-            + source[start:end]
             + JS_TESTS
             + "\nif (failures) process.exit(1);\n"
         )
         with tempfile.TemporaryDirectory() as directory:
-            path = os.path.join(directory, "geometry.js")
+            shutil.copyfile(JS_FILE, os.path.join(directory, "editor.mjs"))
+            path = os.path.join(directory, "geometry.mjs")
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(script)
             run = subprocess.run(["node", path], capture_output=True, text=True, timeout=60)

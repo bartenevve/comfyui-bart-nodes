@@ -1,4 +1,5 @@
 import { app } from "../../scripts/app.js";
+import { clamp, createCropOverlay, fitBox, placeBox, ratioOf, snapPair } from "./bart_crop_editor.js";
 import {
     IMAGE_ACCEPT,
     IMAGE_EXTENSIONS,
@@ -76,11 +77,20 @@ app.registerExtension({
             const subWidget = byName("include_subfolders");
             const seedWidget = byName("seed");
             const serialWidget = byName("edit_serial");
-            if (!imageWidget || !modeWidget || !folderWidget || !subWidget || !seedWidget || !serialWidget) {
+            const cropWidgets = { x: byName("crop_x"), y: byName("crop_y"), w: byName("crop_width"), h: byName("crop_height") };
+            const lockWidget = byName("aspect_lock");
+            const snapWidget = byName("snap_to");
+            if (
+                !imageWidget || !modeWidget || !folderWidget || !subWidget || !seedWidget || !serialWidget ||
+                !lockWidget || !snapWidget || Object.values(cropWidgets).some((widget) => !widget)
+            ) {
                 console.warn("ImagePicker: a widget was converted to an input; skipping the picker UI.");
                 return result;
             }
             for (const widget of [imageWidget, modeWidget, folderWidget, subWidget, serialWidget]) setWidgetHidden(widget, true);
+            // the crop numbers and the lock / snap menus are shown only while the crop is being edited
+            const cropControls = [...Object.values(cropWidgets), lockWidget, snapWidget];
+            for (const widget of cropControls) setWidgetHidden(widget, true);
 
             const mode = () => (MODES.some(([value]) => value === modeWidget.value) ? modeWidget.value : "fixed");
 
@@ -136,16 +146,28 @@ app.registerExtension({
             uploadRow.style.cssText = "display:flex;gap:6px;";
             const upload = makeButton("＋ Upload");
             upload.style.flex = "1";
-            uploadRow.append(upload);
+            const cropButton = makeButton("✂ Crop");
+            cropButton.style.flex = "1";
+            uploadRow.append(upload, cropButton);
+            // while editing the crop: the whole image back, or the largest box of the chosen aspect
+            const cropRow = document.createElement("div");
+            cropRow.style.cssText = "display:none;gap:6px;";
+            const fullButton = makeButton("⤢ Full image");
+            fullButton.style.flex = "1";
+            fullButton.style.fontSize = "14px";
+            const fitButton = makeButton("▣ Fit aspect");
+            fitButton.style.flex = "1";
+            fitButton.style.fontSize = "14px";
+            cropRow.append(fullButton, fitButton);
             const fileInput = document.createElement("input");
             fileInput.type = "file";
             fileInput.accept = IMAGE_ACCEPT;
             fileInput.style.display = "none";
-            box.append(seg, poolRow, previewBox, label, row, uploadRow, fileInput);
+            box.append(seg, poolRow, previewBox, label, row, uploadRow, cropRow, fileInput);
             const domWidget = node.addDOMWidget("image_picker_ui", "image_picker", box, {
                 serialize: false,
                 // the stacked controls (the pool row makes it taller) must not overflow into the native widgets below
-                getMinHeight: () => (mode() === "fixed" ? 300 : 350),
+                getMinHeight: () => (mode() !== "fixed" ? 350 : editing ? 360 : 300),
             });
             // The frontend saves this widget too (as ""), by position. Workflows from before the modes
             // existed hold [image, ""], so it must stay the second widget: the new ones then load as
@@ -158,6 +180,11 @@ app.registerExtension({
             let sizeText = "";
             let pool = { count: null, pick: null, files: null, truncated: false, error: "" };
             let poolToken = 0;
+            // the crop (fixed mode): `editing` is only the on-screen state, the numbers are the widgets
+            let editing = false;
+            let natW = 0;
+            let natH = 0;
+            let natKey = "";
 
             // A fresh serial on every hand edit of what the node loads: the server then knows a changed widget is a
             // deliberate pick, and an unchanged one means "queued before the previous run's advance arrived".
@@ -166,6 +193,103 @@ app.registerExtension({
             }
             function ensureSerial() {
                 if (!serialWidget.value) markHand();
+            }
+
+            // ---- crop: the box lives in the crop_* widgets, in pixels of the original image -----------------
+            const snap = () => parseInt(snapWidget.value, 10) || 1;
+            const full = () => ({ x: 0, y: 0, w: natW, h: natH });
+            // zero width/height = "no crop"; anything else is clamped into the image
+            function getBox() {
+                const w = Number(cropWidgets.w.value) || 0;
+                const h = Number(cropWidgets.h.value) || 0;
+                if (!natW || w <= 0 || h <= 0) return full();
+                const x = clamp(Math.round(Number(cropWidgets.x.value) || 0), 0, natW - 1);
+                const y = clamp(Math.round(Number(cropWidgets.y.value) || 0), 0, natH - 1);
+                return { x, y, w: Math.min(w, natW - x), h: Math.min(h, natH - y) };
+            }
+            function setCropValues(x, y, w, h) {
+                for (const [key, value] of [["x", x], ["y", y], ["w", w], ["h", h]]) {
+                    cropWidgets[key].value = value;
+                    if (cropWidgets[key].callback) cropWidgets[key].callback(value);
+                }
+            }
+            function setBox(box) {
+                const isFull = box.x === 0 && box.y === 0 && box.w >= natW && box.h >= natH;
+                setCropValues(isFull ? 0 : box.x, isFull ? 0 : box.y, isFull ? 0 : box.w, isFull ? 0 : box.h);
+                refresh();
+            }
+            const isCropped = () => (Number(cropWidgets.w.value) || 0) > 0 && (Number(cropWidgets.h.value) || 0) > 0;
+            const cropOverlay = createCropOverlay({
+                stage: previewBox,
+                img,
+                // only a chosen file in the fixed mode has a crop
+                nat: () => (mode() === "fixed" && imageWidget.value ? { w: natW, h: natH } : { w: 0, h: 0 }),
+                getBox: () => getBox(),
+                setBox: (box) => setBox(box),
+                ratio: () => ratioOf(lockWidget.value, natW, natH),
+                snap: () => snap(),
+                interactive: () => editing && mode() === "fixed",
+            });
+            if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => cropOverlay.update()).observe(previewBox);
+            img.addEventListener("load", () => cropOverlay.update());
+
+            // the size the crop numbers refer to (EXIF rotation applied), from the server
+            async function ensureSize(path) {
+                const key = path + "|" + (node.__imagePickerStamp || "");
+                if (key === natKey) return;
+                natKey = key;
+                natW = 0;
+                natH = 0;
+                const { subfolder, filename } = splitPath(path);
+                try {
+                    const resp = await fetch("/image_picker/size?" + new URLSearchParams({ subfolder, filename }).toString());
+                    const data = await resp.json();
+                    if (key !== natKey) return; // another image was chosen meanwhile
+                    if (resp.ok && data.width) {
+                        natW = data.width;
+                        natH = data.height;
+                    }
+                } catch (e) {
+                    /* no size: the crop stays hidden, the node itself still loads the image */
+                }
+                refresh();
+            }
+
+            // a new picture starts uncropped (pixel numbers of another image mean nothing here)
+            function resetCrop() {
+                setCropValues(0, 0, 0, 0);
+            }
+
+            // picking a lock reshapes the current box around its centre (shrinking, never growing)
+            function applyLock() {
+                if (!natW) return;
+                const ratio = ratioOf(lockWidget.value, natW, natH);
+                if (!ratio) return;
+                const box = getBox();
+                const center = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+                let w = box.w;
+                let h = w / ratio;
+                if (h > box.h) {
+                    h = box.h;
+                    w = h * ratio;
+                }
+                // on a grid the pair is chosen like "Fit aspect" does, not by flooring each side alone
+                if (snap() > 1) ({ w, h } = snapPair(ratio, snap(), box.w, box.h, w));
+                setBox(placeBox(center, w, h, full(), snap()));
+            }
+            const lockCallback = lockWidget.callback;
+            lockWidget.callback = function () {
+                const out = lockCallback ? lockCallback.apply(this, arguments) : undefined;
+                applyLock();
+                return out;
+            };
+            for (const widget of Object.values(cropWidgets)) {
+                const original = widget.callback;
+                widget.callback = function () {
+                    const out = original ? original.apply(this, arguments) : undefined;
+                    refresh(); // the box, the label and the Crop button
+                    return out;
+                };
             }
 
             function inPool(path) {
@@ -197,6 +321,19 @@ app.registerExtension({
                 img.src = thumbUrl(subfolder, filename, 512, node.__imagePickerStamp || "");
             }
 
+            // fixed mode: the size of the file, the crop box, and what the last run delivered
+            function fixedInfo() {
+                const parts = [];
+                if (natW) {
+                    const box = getBox();
+                    const cropped = box.w < natW || box.h < natH;
+                    // the numbers are on screen while editing, so the position is only shown outside it
+                    parts.push(`${natW}×${natH}` + (cropped ? ` → ${box.w}×${box.h}` + (editing ? "" : ` at (${box.x}, ${box.y})`) : ""));
+                }
+                if (sizeText) parts.push("last run: " + sizeText);
+                return parts.length ? " · " + parts.join(" · ") : "";
+            }
+
             function refresh() {
                 const current = mode();
                 poolChip.textContent = poolText();
@@ -213,8 +350,11 @@ app.registerExtension({
                     showImage(path);
                     if (current === "random") label.textContent = "🎲 seed " + seedWidget.value + " → " + path;
                     else if (current === "sequential") label.textContent = "next run: " + path;
-                    else label.textContent = path + (sizeText ? " · " + sizeText : "");
+                    else label.textContent = path + fixedInfo();
                 }
+                if (current === "fixed" && path) ensureSize(path);
+                cropButton.textContent = isCropped() ? "✂ Crop ●" : "✂ Crop";
+                cropOverlay.update();
                 app.graph.setDirtyCanvas(true, true);
             }
             img.addEventListener("error", () => {
@@ -259,6 +399,12 @@ app.registerExtension({
                 show(dice, current === "random");
                 choose.textContent = current === "random" ? "🖼 Choose folder" : "🖼 Choose image";
                 subBox.checked = !!subWidget.value;
+                if (current !== "fixed") editing = false;
+                show(cropButton, current === "fixed");
+                show(cropRow, editing, "flex");
+                cropButton.style.background = editing ? "#1d4f86" : "#2c2c2e";
+                cropButton.style.borderColor = editing ? "#4aa3ff" : "#555";
+                for (const widget of cropControls) setWidgetHidden(widget, !editing);
                 // the seed only matters for the random mode (the picker itself shows what it selects)
                 const seedControl = byName("control_after_generate");
                 setWidgetHidden(seedWidget, current !== "random");
@@ -282,6 +428,7 @@ app.registerExtension({
                     if (value === mode()) return; // changed again while asking
                 }
                 if (carried) {
+                    if (carried !== imageWidget.value) resetCrop();
                     imageWidget.value = carried;
                     if (imageWidget.callback) imageWidget.callback(carried);
                     sizeText = "";
@@ -305,6 +452,7 @@ app.registerExtension({
             }
 
             function setImage(path) {
+                if (path !== imageWidget.value) resetCrop();
                 imageWidget.value = path;
                 if (imageWidget.callback) imageWidget.callback(path);
                 markHand();
@@ -333,8 +481,29 @@ app.registerExtension({
             // real DOM clicks: a finished click can't be re-delivered to whatever the
             // gallery draws under the finger, which is what kills the stock dropdown on touch
             choose.addEventListener("click", openPicker);
-            previewBox.addEventListener("click", openPicker);
+            previewBox.addEventListener("click", () => {
+                if (!editing) openPicker(); // while editing the crop a tap belongs to the crop box
+            });
             poolChip.addEventListener("click", openPicker);
+
+            cropButton.addEventListener("click", () => {
+                if (!imageWidget.value) return;
+                editing = !editing;
+                applyMode();
+                refresh();
+            });
+            fullButton.addEventListener("click", () => {
+                if (natW) setBox(full());
+            });
+            fitButton.addEventListener("click", () => {
+                if (!natW) return;
+                const ratio = ratioOf(lockWidget.value, natW, natH);
+                if (!ratio) {
+                    label.textContent = "pick an aspect_lock first (it is 'free')";
+                    return;
+                }
+                setBox(fitBox(full(), { x: natW / 2, y: natH / 2 }, ratio, snap()));
+            });
 
             subBox.addEventListener("change", () => {
                 subWidget.value = subBox.checked;

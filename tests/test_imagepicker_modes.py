@@ -215,8 +215,62 @@ class TestNode(unittest.TestCase):
     def test_input_types_keep_image_first_and_append_the_new_widgets(self):
         spec = self.nodes.ImagePicker.INPUT_TYPES()
         self.assertEqual(list(spec["required"]), ["image"])
-        self.assertEqual(list(spec["optional"]), ["mode", "folder", "include_subfolders", "seed", "edit_serial"])
+        self.assertEqual(
+            list(spec["optional"]),
+            ["mode", "folder", "include_subfolders", "seed", "edit_serial",
+             "crop_x", "crop_y", "crop_width", "crop_height", "aspect_lock", "snap_to"],
+        )
         self.assertTrue(spec["optional"]["seed"][1]["control_after_generate"])
+
+    def make_wide(self):
+        from PIL import Image
+
+        image = Image.new("RGB", (40, 30), (0, 0, 0))
+        for x in range(20, 40):  # right half white
+            for y in range(30):
+                image.putpixel((x, y), (255, 255, 255))
+        image.save(os.path.join(self.tmp.name, "wide.png"))
+
+    def test_fixed_mode_crops_in_pixels_of_the_original(self):
+        self.make_wide()
+        out = self.node.load_image("wide.png", crop_x=20, crop_y=10, crop_width=10, crop_height=5)
+        image = out["result"][0]
+        self.assertEqual(tuple(image.shape), (1, 5, 10, 3))
+        self.assertTrue(bool((image == 1.0).all()))  # only the white half
+        self.assertEqual(out["result"][3:5], (10, 5))
+        self.assertEqual(out["ui"]["size"], ["10x5"])
+
+    def test_zero_size_crop_and_a_box_past_the_edge(self):
+        self.make_wide()
+        self.assertEqual(tuple(self.node.load_image("wide.png", crop_x=5, crop_y=5)["result"][0].shape), (1, 30, 40, 3))
+        edge = self.node.load_image("wide.png", crop_x=30, crop_y=20, crop_width=100, crop_height=100)
+        self.assertEqual(tuple(edge["result"][0].shape), (1, 10, 10, 3))
+
+    def test_random_and_sequential_ignore_the_crop(self):
+        for mode in ("random", "sequential"):
+            with self.subTest(mode=mode):
+                out = self.node.load_image("one/a.png", mode=mode, folder="one", seed=1, unique_id="9",
+                                           crop_x=1, crop_y=1, crop_width=2, crop_height=2)
+                self.assertEqual(tuple(out["result"][0].shape), (1, 3, 4, 3))
+
+    def test_is_changed_follows_the_crop_in_the_fixed_mode_only(self):
+        cls = self.nodes.ImagePicker
+        whole = cls.IS_CHANGED("one/a.png")
+        self.assertEqual(whole, cls.IS_CHANGED("one/a.png", crop_width=0, crop_height=0))
+        cropped = cls.IS_CHANGED("one/a.png", crop_x=1, crop_y=1, crop_width=2, crop_height=2)
+        self.assertNotEqual(whole, cropped)
+        self.assertNotEqual(cropped, cls.IS_CHANGED("one/a.png", crop_x=2, crop_y=1, crop_width=2, crop_height=2))
+        self.assertEqual(
+            cls.IS_CHANGED("", mode="random", folder="one", seed=5),
+            cls.IS_CHANGED("", mode="random", folder="one", seed=5, crop_width=2, crop_height=2),
+        )
+
+    def test_the_crop_widgets_match_smart_load_image(self):
+        optional = self.nodes.ImagePicker.INPUT_TYPES()["optional"]
+        smart = module("smartload.selection")
+        self.assertEqual(optional["aspect_lock"][0], smart.ASPECT_LOCKS)
+        self.assertEqual(optional["snap_to"][0], [str(step) for step in smart.SNAPS])
+        self.assertEqual(optional["crop_width"][1]["max"], smart.MAX_PIXELS)
 
 
 if __name__ == "__main__":

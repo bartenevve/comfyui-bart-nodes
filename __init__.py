@@ -137,6 +137,16 @@ except Exception:
     logger.exception("comfyui-bart-nodes: ImagePicker failed to load, skipping it")
 
 try:
+    from .imagecollage.nodes import BartImageCollage
+    from .imagepicker import routes as imagepicker_routes_for_collage  # noqa: F401  the thumbnails come from /image_picker/thumb
+    from .imagecollage import routes as imagecollage_routes  # noqa: F401  registers /image_collage
+
+    NODE_CLASS_MAPPINGS["BartImageCollage"] = BartImageCollage
+    NODE_DISPLAY_NAME_MAPPINGS["BartImageCollage"] = "Bart's Image Collage Picker (square) \U0001f532"
+except Exception:
+    logger.exception("comfyui-bart-nodes: BartImageCollage failed to load, skipping it")
+
+try:
     from .latenttrim.nodes import WanLatentTrim
 
     NODE_CLASS_MAPPINGS["WanLatentTrim"] = WanLatentTrim

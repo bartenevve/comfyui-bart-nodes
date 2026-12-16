@@ -18,6 +18,7 @@ from .selection import (
     thumb_cache_name,
     thumb_size,
 )
+from .. import imageload
 from .thumbs import ImageTooLarge, make_thumb
 
 
@@ -114,3 +115,24 @@ async def thumbnail(request):
     # no-cache = "ask again before reusing": an overwritten file keeps its URL, and a stale thumbnail
     # (up to an hour, with a max-age) would show the old picture; the answer is a cheap 304 when nothing changed
     return web.FileResponse(target, headers={"Cache-Control": "private, no-cache"})
+
+
+@PromptServer.instance.routes.get("/image_picker/size")
+async def image_size(request):
+    """Width and height of an image as the loaders deliver it (EXIF rotation applied): the crop editor's coordinate space."""
+    query = request.rel_url.query
+    try:
+        subfolder = clean_subfolder(query.get("subfolder", ""))
+        filename = query.get("filename", "")
+        source = join_inside(folder_paths.get_input_directory(), subfolder, filename)
+    except PathError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    if not is_image_name(filename):
+        return web.json_response({"error": "not an image file"}, status=400)
+    if not os.path.isfile(source):
+        return web.json_response({"error": "file not found"}, status=404)
+    try:
+        width, height = await _run(imageload.upright_size, source)
+    except Exception as exc:  # corrupt / unsupported file
+        return web.json_response({"error": f"cannot read image: {type(exc).__name__}"}, status=415)
+    return web.json_response({"width": width, "height": height})

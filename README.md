@@ -7,8 +7,9 @@ Custom nodes for ComfyUI: smarter ways to **pick** an image (any folder, a touch
 | Node | Category | What it does | Needs |
 | --- | --- | --- | --- |
 | [**Bart's Load Random Image 🎲**](#load-random-image) | `Image` | loads an image from **any folder** on disk: by hand, at random, or the next one on every run | nothing beyond ComfyUI |
-| [**Bart's Image Picker (input folder) 🖼️**](#image-picker) | `Image` | picks an image from ComfyUI's input folder through a **full-screen thumbnail gallery that works on touch screens**; also a **seeded random** or **sequential** pick from a folder | nothing beyond ComfyUI |
-| [**Bart's Smart Load Image (Crop) ✂️**](#smart-load-image) | `Image` | loads an image and lets you **crop it on the node**; only the selected part is output | nothing beyond ComfyUI |
+| [**Bart's Image Picker (input folder) 🖼️**](#image-picker) | `Image` | picks an image from ComfyUI's input folder through a **full-screen thumbnail gallery that works on touch screens**; also a **seeded random** or **sequential** pick from a folder, and a **crop** of the chosen image | nothing beyond ComfyUI |
+| [**Bart's Image Collage Picker (square) 🔲**](#image-collage-picker) | `Image` | glues **several images into one square picture**: chosen by hand in the touch gallery (numbered, across folders) or **N at random by seed**, shown as small icons laid out like the result; for a video model that takes one reference picture per slot | nothing beyond ComfyUI |
+| [**Bart's Smart Load Image (Crop) ✂️**](#smart-load-image) *(deprecated)* | `Image` | loads an image and lets you **crop it on the node**; only the selected part is output. **Superseded by [Image Picker](#image-picker)'s ✂ Crop**; kept so saved workflows load | nothing beyond ComfyUI |
 | [**Bart's Format Detector 📐**](#format-detector) | `Image` | picks a **video format** (from a list, or the one nearest to an image), gives **width and height** for a number of megapixels, and crops the image to fill the frame around its centre | nothing beyond ComfyUI |
 | [**Bart's Load Random Booru Image 🎲**](#load-random-booru-image) | `Image` | pulls a post from a **booru tag search** (Gelbooru, yande.re, Konachan, Safebooru, Xbooru) | internet access |
 | [**Bart's Anatomy Defect Filter (Ollama) 🔍**](#anatomy-defect-filter) | `Image` | splits images into `passed` / `failed` by asking an Ollama **vision model** about anatomy defects | an Ollama server with a vision chat model |
@@ -18,7 +19,7 @@ Custom nodes for ComfyUI: smarter ways to **pick** an image (any folder, a touch
 | [**Bart's Simple concatenate 🔗**](#simple-concatenate) | `Text` | joins **any number of inputs** (text, numbers, ...) into one text; a new input appears as the last one is connected; the separator is the only setting | a ComfyUI with dynamic inputs |
 | [**Bart's Lora Selector 🎛️**](#lora-selector) | `Model` | **several LoRAs on one node**, each with a switch and a strength, chosen on a screen that shows trigger words, model family and recommended settings, with filter and search | nothing beyond ComfyUI |
 | [**Bart's Model Selector 🧩**](#model-selector) | `Model` | loads **any model file** (checkpoint, diffusion model, text encoder, VAE, CLIP vision; safetensors, ckpt, GGUF) from **whichever model folder** it lies in, chosen on a screen with **filters and the file's characteristics**; gives model, clip, vae, clip_vision as the file holds them, and the name | nothing beyond ComfyUI (GGUF needs a GGUF loader pack) |
-| [**Bart's Patch Panel 🔌**](#patch-panel) | `Utils` | ends **long wires** on one node you place next to the nodes that need them: one input and one output per line, each input **named after the input it feeds**, lines added and removed by themselves; a frontend-only node, nothing is run | nothing |
+| [**Bart's Patchpanel 🔌**](#patch-panel) | `Utils` | ends **long wires** on one node you place next to the nodes that need them: one input and one output per line, each input **named after the input it feeds**, lines added and removed by themselves; a frontend-only node, nothing is run | nothing |
 | [**Bart's WAN Latent Trim Start 🎞️**](#wan-latent-trim-start) | `Latent` | cuts frames off the **start** of a WAN video latent **before the VAE decode**; the count is in pixel frames | nothing beyond ComfyUI |
 | [**Bart's YuE2 Model Loader / Plan Score / Generate Song 🎵**](#yue2-music-generation) | `Audio` | generates a full song from style + lyrics with [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B), with an editable ABC score in between | the `yue2` wheel and a big GPU (24GB NVIDIA, or Apple silicon slowly) |
 | [**Bart's VoxCPM Model Loader / Speak (TTS / voice clone) 🗣️**](#voxcpm-speech) | `Audio` | speaks a text with [OpenBMB VoxCPM](https://github.com/OpenBMB/VoxCPM): plain, in a **voice described in words**, or **cloned from a recording** | the `voxcpm` package and a GPU (or a lot of patience) |
@@ -92,7 +93,7 @@ The preview shows what **actually** loaded on the last run (it survives saving a
 ### Notes and limits
 
 - The advance state is in the ComfyUI process's memory: it resets on restart (then continues from the last value saved in the workflow) and isn't shared between parallel ComfyUI processes.
-- For ComfyUI's own input folder with a touch-friendly picker use [Image Picker](#image-picker); for cropping use [Smart Load Image](#smart-load-image).
+- For ComfyUI's own input folder with a touch-friendly picker use [Image Picker](#image-picker); for cropping use Image Picker's **✂ Crop** too (it replaces the deprecated [Smart Load Image](#smart-load-image)).
 
 ---
 
@@ -106,7 +107,7 @@ A Load Image replacement for **phones and tablets**. On a touch screen the stock
 | **Example workflow** | [`11_image_picker.json`](example_workflows/11_image_picker.json) |
 | **Needs** | nothing beyond ComfyUI |
 | **Network** | none |
-| **HTTP routes** | `/image_picker/list`, `/image_picker/pool`, `/image_picker/thumb` — confined to the input folder |
+| **HTTP routes** | `/image_picker/list`, `/image_picker/pool`, `/image_picker/thumb`, `/image_picker/size` — confined to the input folder |
 | **Verified** | the modes in a real ComfyUI (API and frontend): seeded random from a folder with and without subfolders (the previewed file is the file the run loads, also after the seed changed by itself), sequential stepping with a batch of 3 queued runs and with ◀ ▶ through a recursive pool, the gallery's **Use this folder**, save and reload, and an old workflow saved before the modes existed (loads as Fixed). On a 375×812 touch-emulated viewport (fixed mode): layout, scrolling, tap-to-select, the early-tap guard, search, sort, sizes, a 300-file folder with chunked rendering, stepping, upload into a subfolder, running the node. On a desktop viewport with a real mouse: a double-click on a folder (opens it once and selects nothing in the folder it lands in), Esc, an 81-megapixel image (⚠️ cell, HTTP 413), twelve parallel thumbnail requests for it, and revalidation answered with HTTP 304. **Not** on a physical phone or tablet: the emulator sends mouse-style clicks, so the real finger-up behaviour that breaks the stock dropdown was reasoned about and guarded against, not reproduced. |
 
 ### Widgets
@@ -123,6 +124,7 @@ A Load Image replacement for **phones and tablets**. On a touch screen the stock
 | size | **S / M / L** buttons and a slider (90-400 px cells). Size and sort are remembered in the browser. |
 | ◀ / ▶ | The previous / next file in the same folder (Fixed) or in the whole pool (Sequential), wrapping at the ends. In Fixed mode they follow the **order the gallery's sort menu last had** (name, newest, oldest, ...); Sequential keeps the order the runs walk the pool (by name). Hidden in Random mode. |
 | **📁 Use this folder** | In the gallery of Random / Sequential mode: makes the folder you are looking at the pool. Tapping an image there selects it (the start of the sequence), and moves the pool to its folder if it is outside the current one. |
+| **✂ Crop** (Fixed mode) | Turns the preview into the crop editor of [Smart Load Image](#smart-load-image): **drag on the picture to draw a box**, drag inside it to move it, drag a handle to resize it (32 px grab areas for a finger). The box is shown in pixels of the ORIGINAL image; below the preview appear `crop_x`, `crop_y`, `crop_width`, `crop_height` (type exact numbers), **`aspect_lock`** (free, original, 1:1, 4:3, 16:9, ... a lock reshapes the box around its centre) and **`snap_to`** (sizes on a 8 / 16 / 32 / 64 grid, which suits models that want multiples of 64). **⤢ Full image** removes the crop, **▣ Fit aspect** draws the largest box of the locked aspect, centred. Tap **✂ Crop** again to close the editor: the crop stays and the preview keeps the area outside it dimmed (and a tap on the preview opens the gallery again). The button shows **●** while a crop is set. A **new image starts uncropped** (◀ ▶, the gallery, an upload, or leaving Random with another pick), as pixel numbers of one picture mean nothing for another. **Random and Sequential load whole images** (every file of a pool has its own size); the crop is kept in the node and used again in Fixed mode only. |
 | **＋ Upload** | In the gallery (into the folder being viewed) and on the node: pick files, or drop an image on the node. Only image files are taken (PNG, JPEG, WebP, BMP, GIF); anything else is reported and skipped. One uploaded file is selected right away. |
 
 ### Outputs
@@ -137,6 +139,8 @@ A Load Image replacement for **phones and tablets**. On a touch screen the stock
 
 ### How it works
 
+**Crop.** The four crop numbers, `aspect_lock` and `snap_to` are widgets added after `edit_serial` (so older workflows load uncropped) with the same meaning as in Smart Load Image: a zero width or height is "no crop", a box that sticks out is cut at the image edge, and it is applied on the server after EXIF rotation, to every frame of an animation. The editor needs the picture's size in the same (rotated) terms; `/image_picker/size` reads it from the file header, so the preview can stay a small thumbnail. `IS_CHANGED` includes the crop, so moving the box re-runs the node. The drawing and dragging code is `js/bart_crop_editor.js`, shared with Smart Load Image.
+
 **Modes.** The mode, pool folder, `include_subfolders`, `seed` and a hidden `edit_serial` are widgets added after `image`, so workflows saved before them load as Fixed. Random picks `pool[hash(seed) mod N]` (a SHA-256 of the seed, so neighbouring seeds don't walk the list) from the pool sorted in natural order (`img2` before `img10`); the server and the preview use the same function, which is why the preview is exact. Sequential uses the same pointer logic as [Load Random Image](#load-random-image) (including `edit_serial`: batch counts above 1 and queued runs advance one by one, a hand pick wins, even of the file the last run started with), keyed by node and pool, and pushes the next file into the widget after each run. A run whose inputs are unchanged is cached by ComfyUI: Random with a fixed seed does not re-run downstream nodes, Sequential always runs. An empty or missing pool folder is an error naming it.
 
 The node stores the path in a hidden text widget (a normal dropdown would have to list every file and subfolder up front, and ComfyUI rejects values that aren't in it). The gallery gets its data from two routes: `list` (one folder level: subfolders, and image files with size and date) and `thumb` (a WebP thumbnail in one of five size buckets, 128-512 px, cached in ComfyUI's temp folder and keyed by path + modification time; the browser revalidates them on every use (`Cache-Control: no-cache` plus an ETag, so an unchanged thumbnail costs an HTTP 304) and an edited file gets a fresh one at once). Big photos are decoded at reduced size; an image over **64 megapixels** is not decoded at all, and a file that can't be read shows a ⚠️ cell. At most **three thumbnails are generated at the same time**, however many the gallery asks for. The gallery is a shared module (`js/bart_image_gallery.js`), so other nodes can reuse it; opening it while another one is open replaces that one, and a double-tap can't select a second cell.
@@ -149,14 +153,69 @@ The node stores the path in a hidden text widget (a normal dropdown would have t
 
 ---
 
+## Image Collage Picker
+
+Puts **several images into one square picture**: you choose them by hand (any number, in the touch gallery) or ask for **N random ones**, and a small preview shows them as icons **laid out exactly like the result**. Made for a video model that takes one reference picture per slot, such as MiniMax H3 Reference to Video.
+
+| | |
+| --- | --- |
+| **Class · category** | `BartImageCollage` · `Bart's nodes/Image` |
+| **Example workflow** | [`21_image_collage.json`](example_workflows/21_image_collage.json) |
+| **Needs** | nothing beyond ComfyUI |
+| **Network** | none |
+| **HTTP routes** | `GET /image_collage/pick`; the thumbnails come from `/image_picker/thumb` — both confined to the input folder |
+| **Verified** | in a real ComfyUI (API and frontend, desktop and a 375×812 emulated phone): choosing in the gallery (numbering in tap order, un-choosing and choosing again moves an image to the end, **All shown**, a choice kept across folders, closing with **Done**), the preview against the node's own output (same order and cells), random mode (the preview is what the run took for that seed, the seed then moves on by itself), switching Random → Manual keeps what was shown, save and reload, transparent images over the background, `cover` and `black`, the "too many images" message, both example workflows loaded back and the single example run. The layout rule is tested in Python and in JavaScript against each other for 99 combinations. **Not** with a finger on a physical phone, **not** inside the Vue-nodes mode or a subgraph, and **not** sent to the real MiniMax H3 node (no API key here: the node outputs a plain `IMAGE` of shape `[1, size, size, 3]`, which is what that node's slot takes). |
+
+### Widgets
+
+| Widget | Meaning |
+| --- | --- |
+| **🖼 Manual / 🎲 Random** | The node's `mode`. Switching from Random to Manual **keeps the images Random was showing** as the manual list. |
+| **🖼 Choose images (N)** (or tap the preview) | Manual mode: opens the gallery of [Image Picker](#image-picker) in **multiple choice**. A tap chooses an image and gives it a **number, its place in the grid**; tap a numbered one to drop it (later ones move up). The choice stays across folders, changes reach the node at once, and **✓ Done**, ✕ or Esc only close the screen. **☑ All shown** adds every image of the folder you are looking at (as many as still fit in 64), **✕ Clear** empties the list. |
+| 🗑 / ＋ | Manual mode: clear the list; upload images (or drop them on the node) and add them to the list. |
+| pool row | Random mode: `📁 trip · 312 images`, the folder the pictures are taken from (tap it to change it) and a **subfolders** checkbox. A pool starts at the folder of the first image you had. |
+| `count` | Random mode: how many different images (1-64). Fewer in the folder than asked: all of them. |
+| `seed` + `control after generate` | Random mode: the same seed gives the same images in the same places, in the same folder. The preview shows **what the next run will take**; `randomize` gives a new set after every queued run, 🎲 sets a new seed now, `fixed` repeats the collage. |
+| `size` | The side of the square in pixels (256-4096, step 64; default 1024). |
+| `gap` | Pixels between the cells and around the grid (0-64, default 8). |
+| `fit` | `contain`: the whole picture in its cell, the rest filled with the background. `cover`: the picture fills the cell and is cropped around its centre. |
+| `background` | `white`, `gray` or `black`: behind the pictures, in the gaps, and under transparent parts. |
+
+### Outputs
+
+| Output | Type | Meaning |
+| --- | --- | --- |
+| `IMAGE` | `IMAGE` | The square collage, one image `[1, size, size, 3]`. |
+| `filenames` | `STRING` | The paths inside the input folder, one per line, **in grid order** (left to right, row by row): paste it into a prompt as "who is where". |
+| `count` | `INT` | How many images went in. |
+
+### How it works
+
+**The grid.** `n` images make `ceil(sqrt n)` columns and as many rows as needed (2 images: two tall cells; 3 or 4: 2 × 2; 5 or 6: 3 × 2; 7-9: 3 × 3 ...). The cells fill the square, so they are not square themselves unless the grid is, and a last row with fewer pictures is **centred**. The preview is drawn by the same arithmetic (`js/bart_collage_logic.js`, checked against `imagecollage/selection.py`), so what it shows is where the pictures land. Cells under 16 px are refused with a message that says what to raise or lower.
+
+**Random.** Every file of the pool gets a number from a SHA-256 of the seed and its own path; the `count` smallest are taken, in that order. That is stable across Python versions and runs, neighbouring seeds look unrelated, asking for fewer with the same seed keeps the first ones, and the order is itself shuffled: it decides who goes where.
+
+**Drawing.** Each file is decoded one at a time (EXIF rotation applied, the first frame of an animation, 16-bit scaled to 8, transparency laid over `background`), fitted with Lanczos resampling and pasted; an image over 64 megapixels is refused. A missing or damaged file is an error naming it, never a blank cell. The run is cached by ComfyUI while the chosen files (their modification time and size) and the settings are unchanged; Random with `randomize` changes the seed after each run, so it runs again.
+
+### Notes and limits
+
+- **One picture per reference slot, one face per cell.** A model sees the collage as a single image, so it cannot be told "Image 2" is the second face: say in the prompt who is where, using `filenames` or your own words, and use `cover` or a large `size` so faces stay big enough. MiniMax H3 Reference to Video also takes separate pictures (up to 9) in separate slots with their own numbers, which identifies each person better; the collage is for when the images don't fit, or when you want a random set from a folder.
+- **MiniMax H3 shrinks big references.** In ComfyUI's H3 Max node, `reference_detail: standard` shrinks any reference to at most 2048 × 1024, which makes a square **1024 × 1024**; `high` allows 2048 × 2048. Pictures under 256 px are refused by that node, and the ratio must be between 0.4 and 2.5 (a square always is). Choosing a `size` above the one your setting uses only costs upload time.
+- At most **64** images per collage. A manual list is stored as text, one path per line, in a hidden widget, so an API caller can send it too; paths that leave the input folder, or are not image files, are refused.
+- Only the **input folder** (and its subfolders) is reachable, as for Image Picker.
+
+---
+
 ## Smart Load Image
+
+> **Deprecated.** [Image Picker](#image-picker) in Fixed mode has the same crop editor (**✂ Crop**) and the gallery, upload, ◀ ▶ and the random / sequential modes besides. This node stays registered, with the same inputs and outputs, so saved workflows keep loading; it is only hidden from the node search (ComfyUI's `DEPRECATED` flag; the search setting *Show deprecated nodes* brings it back) and carries a badge. Its outputs are in a different order than Image Picker's (`IMAGE, MASK, width, height, filename` against `IMAGE, MASK, filename, width, height, folder`), so replace it by hand and re-wire `width` / `height`.
 
 Like the stock Load Image, plus a **crop editor on the node**: pick a file, frame the part you want, and **only that part leaves the node**.
 
 | | |
 | --- | --- |
 | **Class · category** | `SmartLoadImage` · `Bart's nodes/Image` |
-| **Example workflow** | [`10_smart_load_image.json`](example_workflows/10_smart_load_image.json) |
+| **Example workflow** | [`10_image_picker_crop.json`](example_workflows/10_image_picker_crop.json) |
 | **Needs** | nothing beyond ComfyUI |
 | **Network** | none |
 | **HTTP routes** | none (the preview uses ComfyUI's own `/view`) |
@@ -185,7 +244,7 @@ Like the stock Load Image, plus a **crop editor on the node**: pick a file, fram
 
 ### How it works
 
-The crop is stored as the four pixel widgets and applied on the server **after** EXIF rotation — the same way the browser shows the preview, so what you frame is what you get. The geometry of drawing, moving and resizing (with ratio lock and snap grid) lives in `js/smart_load_image.js` as plain functions and is unit-tested under `node`.
+The crop is stored as the four pixel widgets and applied on the server **after** EXIF rotation — the same way the browser shows the preview, so what you frame is what you get. The geometry of drawing, moving and resizing (with ratio lock and snap grid) lives in `js/bart_crop_editor.js` (shared with Image Picker) as plain functions and is unit-tested under `node`.
 
 ### Notes and limits
 
@@ -928,18 +987,19 @@ Wraps [OpenBMB/VoxCPM](https://github.com/OpenBMB/VoxCPM), a tokenizer-free text
 | [`07_yue2_plan_edit_generate.json`](example_workflows/07_yue2_plan_edit_generate.json) | YuE2 plan → editable ABC score → generate (the agentic-editing loop) |
 | [`08_yue2_cover_from_abc.json`](example_workflows/08_yue2_cover_from_abc.json) | YuE2 cover mode: an externally obtained ABC transcription + `cot=melody` |
 | [`09_minimax_h3_prompt.json`](example_workflows/09_minimax_h3_prompt.json) | MiniMax H3 Prompt: request in, Generate button, prompt / report / duration / size previews |
-| [`10_smart_load_image.json`](example_workflows/10_smart_load_image.json) | Smart Load Image: crop on the node, cropped preview + width / height |
+| [`10_image_picker_crop.json`](example_workflows/10_image_picker_crop.json) | Image Picker with a crop (✂ Crop on the node), cropped preview + width / height |
 | [`11_image_picker.json`](example_workflows/11_image_picker.json) | Image Picker: touch-friendly gallery, preview + width / height |
-| [`12_all_nodes.json`](example_workflows/12_all_nodes.json) | **All nodes in one graph**, in five groups (below) |
+| [`12_all_nodes.json`](example_workflows/12_all_nodes.json) | **All nodes in one graph**, in thirteen groups (the first five below) |
 | [`13_wan_latent_trim.json`](example_workflows/13_wan_latent_trim.json) | WAN Latent Trim Start on an empty latent: no model needed, shows `removed_frames` / `frames_left` |
 | [`14_voxcpm_speak.json`](example_workflows/14_voxcpm_speak.json) | VoxCPM Model Loader → Speak (a described voice) → Save Audio; the info line. Needs the `voxcpm` package |
 | [`15_easy_ollama.json`](example_workflows/15_easy_ollama.json) | Easy Ollama: Load Image → a vision model → the answer and the debug text |
 | [`16_lora_selector.json`](example_workflows/16_lora_selector.json) | Lora Selector: Load Checkpoint → several LoRAs with switches and strengths → the names of the LoRAs in use |
+| [`21_image_collage.json`](example_workflows/21_image_collage.json) | Image Collage Picker: four random images of the input folder glued into one square, the file names in grid order |
 
-**`12_all_nodes.json`** has five groups; they don't depend on each other, so mute or bypass the ones you don't need (select the group's nodes, `Ctrl+M` to mute, `Ctrl+B` to bypass):
+**`12_all_nodes.json`** has thirteen groups; the first five are listed here, the others are described in the Note at its top. They don't depend on each other, so mute or bypass the ones you don't need (select the group's nodes, `Ctrl+M` to mute, `Ctrl+B` to bypass):
 
-1. **Pick images** — Load Random Image (muted until you set `directory`), Image Picker, Smart Load Image, Load Random Booru Image (Safebooru, `landscape`), each into a preview.
-2. **Check anatomy** — Smart Load Image's cropped image → Anatomy Defect Filter → `passed` preview, `failed` saved to `output/rejected/`, report. Needs an Ollama vision model.
+1. **Pick images** — Load Random Image (muted until you set `directory`), Image Picker, Image Picker with a crop, Load Random Booru Image (Safebooru, `landscape`), each into a preview.
+2. **Check anatomy** — Image Picker's cropped image → Anatomy Defect Filter → `passed` preview, `failed` saved to `output/rejected/`, report. Needs an Ollama vision model.
 3. **Write a video prompt** — Load Random Prompt (52prompts) → the `request` of MiniMax H3 Prompt (a linked widget) → prompt, duration and size previews. Needs an Ollama chat model.
 4. **Make music** — YuE2 Model Loader → Plan Score → Generate Song → Save Audio. **Bypassed by default**: it needs the `yue2` package and a big GPU. Un-bypass it (`Ctrl+B` again) once that is set up.
 5. **Trim a video latent** — an empty 81-frame latent → WAN Latent Trim Start (10 px frames asked, 12 removed) → `removed_frames` and `frames_left` previews. Needs no model.
@@ -953,8 +1013,9 @@ The examples were loaded back into a real ComfyUI frontend (01-05 and 09-13) and
 | Node | Outbound requests | HTTP routes | Main exposure |
 | --- | --- | --- | --- |
 | Load Random Image | none | `/random_image/*` | **unrestricted `dir`**: arbitrary files readable by anyone who can reach the port |
-| Image Picker | none | `/image_picker/list`, `/thumb` | confined to the input folder; image files only |
-| Smart Load Image | none | none | — |
+| Image Picker | none | `/image_picker/list`, `/thumb`, `/size` | confined to the input folder; image files only |
+| Image Collage Picker | none | `/image_collage/pick` (+ `/image_picker/thumb`) | confined to the input folder; image files only; names the images a seed would pick (at most 20,000 files walked) |
+| Smart Load Image (deprecated) | none | none | — |
 | Load Random Booru Image | the chosen booru | `/random_booru/*` | your IP and tag queries go to the board; unauthenticated fetch/cache filling |
 | Anatomy Defect Filter | `ollama_url` | none | your images go to that server |
 | Load Random Prompt (52prompts) | 52prompts.com + CDN | `/random_prompts52/*` | the site sees your IP |
@@ -970,7 +1031,9 @@ The examples were loaded back into a real ComfyUI frontend (01-05 and 09-13) and
 
 **Directory node (Load Random Image).** The `/random_image/list`, `/pick` and `/view` routes accept a `dir` parameter with **no restriction whatsoever**: anyone who can reach ComfyUI's HTTP port (not necessarily through the graph or UI at all; a bare GET is enough) can list and read arbitrary files the ComfyUI process can access. This is a deliberate tradeoff for the node's core feature (loading from any folder), not a bug an allowlist should close.
 
-**Image Picker.** Its routes take a subfolder and a file name relative to ComfyUI's input folder and refuse `..`, absolute paths, NUL bytes and (on Windows) drive letters; only image files are listed or turned into thumbnails. The check is by path, not by realpath, so a symlinked collection inside the input folder works (as with the stock `/view`). `/image_picker/pool` only counts (and, with `list=1`, names) images, capped at 20,000. Anyone reaching the port can read the images in the input folder and make the server generate thumbnails (cached in the temp folder); the work is bounded: images over 64 megapixels are refused with HTTP 413, and at most three thumbnails are decoded at once.
+**Image Picker.** Its routes take a subfolder and a file name relative to ComfyUI's input folder and refuse `..`, absolute paths, NUL bytes and (on Windows) drive letters; only image files are listed or turned into thumbnails. The check is by path, not by realpath, so a symlinked collection inside the input folder works (as with the stock `/view`). `/image_picker/size` reads only the image header (no pixels decoded). `/image_picker/pool` only counts (and, with `list=1`, names) images, capped at 20,000. Anyone reaching the port can read the images in the input folder and make the server generate thumbnails (cached in the temp folder); the work is bounded: images over 64 megapixels are refused with HTTP 413, and at most three thumbnails are decoded at once.
+
+**Image Collage Picker.** It shares Image Picker's path rules (nothing outside the input folder, image files only) for the list it receives and for the thumbnails it shows; `/image_collage/pick` takes a subfolder, a seed and a count (1-64) and answers file names only. A collage decodes at most 64 images of up to 64 megapixels each, one at a time.
 
 **Booru node.** It makes **outbound requests to a third-party image board** from the ComfyUI host, and any prompt containing it does so on execution. The `/random_booru/*` routes take `source` + `tags` + `index`/`post_id`, never a raw URL. The file URL itself is read out of third-party responses (HTML for Gelbooru, JSON for the rest), so every candidate must be on the source's own domain or a subdomain (`gelbooru.com` / `imgN.gelbooru.com`, `yande.re` / `files.yande.re`, `xbooru.com` / `img.xbooru.com`, ...); a candidate on any other host is skipped, `download()` re-checks the host right before the request goes out, and the HTTP client refuses a redirect that leaves the domain (the Cookie and Referer never travel to another host), so these endpoints can't be pointed at an arbitrary target (no SSRF). They are unauthenticated like everything else here: anyone reaching the port can make your server fetch booru pages and fill the temp cache. Downloaded content is arbitrary third-party imagery, entirely unfiltered by rating, and cached copies stay in ComfyUI's temp directory until it is cleaned.
 
@@ -984,7 +1047,7 @@ The examples were loaded back into a real ComfyUI frontend (01-05 and 09-13) and
 
 ## Tests
 
-The logic is covered by unit tests (450+; they need no ComfyUI and no network, and the ones that need torch skip themselves without it): file selection and the sequential / increment rules (including the edit-serial handshake with the frontend), the shared image decoding (truncated, 16-bit, palette, EXIF and animated files, compared with the loaders it replaced), booru position selection, the download layer (against a local HTTP server: size and signature checks, redirects that leave the site, the cache limit, transient versus permanent failures) and the backends' parsers (Gelbooru HTML, Moebooru / dapi JSON), `IS_CHANGED` of every node called the way ComfyUI calls it, the 52prompts JavaScript interpreter (against inline fixtures, including its memory limits), the YuE2 helpers, the MiniMax H3 wrapper (against a faked Ollama) with its URL and option validation, the Image Picker's path safety / folder listing / thumbnail generation (also with many threads at once), the latent trim's frame math (and, with torch installed, the node against real tensors), the crop box clamping and, under `node` when installed, the crop editor's drag geometry, and the anatomy filter's verdict parsing and Ollama client (against a mocked server), the VoxCPM nodes (against a stand-in `voxcpm` package), the Model Selector (headers of every kind of model file, the folder scan, the loading per kind against stand-ins, GGUF), Format Detector (formats, sizes for every format at many megapixel values, the crop box, the node against real tensors), Simple concatenate (the text conversion and joining), the Lora Selector (LoRA headers and sidecars, notes, the stack, and the node against stand-ins for `comfy`), the Patch Panel's pair counting, naming and typing (under `node` when installed), and Easy Ollama (against a local stand-in server that records what arrives, including requests with a `num_ctx` from 256 to 1,000,000, the think values, the model list with its abilities and the thinking check's verdicts).
+The logic is covered by unit tests (450+; they need no ComfyUI and no network, and the ones that need torch skip themselves without it): file selection and the sequential / increment rules (including the edit-serial handshake with the frontend), the shared image decoding (truncated, 16-bit, palette, EXIF and animated files, compared with the loaders it replaced), booru position selection, the download layer (against a local HTTP server: size and signature checks, redirects that leave the site, the cache limit, transient versus permanent failures) and the backends' parsers (Gelbooru HTML, Moebooru / dapi JSON), `IS_CHANGED` of every node called the way ComfyUI calls it, the 52prompts JavaScript interpreter (against inline fixtures, including its memory limits), the YuE2 helpers, the MiniMax H3 wrapper (against a faked Ollama) with its URL and option validation, the Image Picker's path safety / folder listing / thumbnail generation (also with many threads at once), the latent trim's frame math (and, with torch installed, the node against real tensors), the crop box clamping (also in Image Picker's fixed mode, and ignored in its pool modes) and, under `node` when installed, the crop editor's drag geometry, and the anatomy filter's verdict parsing and Ollama client (against a mocked server), the VoxCPM nodes (against a stand-in `voxcpm` package), the Model Selector (headers of every kind of model file, the folder scan, the loading per kind against stand-ins, GGUF), Format Detector (formats, sizes for every format at many megapixel values, the crop box, the node against real tensors), Simple concatenate (the text conversion and joining), the Lora Selector (LoRA headers and sidecars, notes, the stack, and the node against stand-ins for `comfy`), the Patch Panel's pair counting, naming and typing (under `node` when installed), the Image Collage Picker (the chosen list, the seeded pick, the grid cells, the drawing, the node, and the preview's layout against the node's under `node` when installed), and Easy Ollama (against a local stand-in server that records what arrives, including requests with a `num_ctx` from 256 to 1,000,000, the think values, the model list with its abilities and the thinking check's verdicts).
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -1017,9 +1080,13 @@ booru/                   Load Random Booru Image
   sources/__init__.py    name -> backend registry
 imagepicker/             Image Picker
   selection.py           pure logic: safe subfolder/filename cleaning, folder listing, thumbnail buckets + cache names
-  nodes.py, routes.py    the node; /image_picker/list, /image_picker/thumb (cached WebP thumbnails)
+  nodes.py, routes.py    the node; /image_picker/list, /image_picker/thumb (cached WebP thumbnails), /image_picker/size
   thumbs.py              thumbnail generation (unique temp file per request, then an atomic rename)
-smartload/               Smart Load Image
+imagecollage/            Image Collage Picker (`BartImageCollage`)
+  selection.py           pure logic: the manual list, the seeded pick, the grid and its cells
+  compose.py             decoding, fitting and pasting the pictures (Pillow)
+  nodes.py, routes.py    the node; /image_collage/pick (thumbnails come from /image_picker/thumb)
+smartload/               Smart Load Image (deprecated; its crop constants are shared with Image Picker)
   selection.py           pure logic: clamp_box(), aspect-lock / snap choices
   nodes.py               the node: input-folder file, EXIF transpose, crop per frame
 anatomy/                 Anatomy Defect Filter
@@ -1069,8 +1136,10 @@ voxcpm_tts/              VoxCPM speech nodes (not `voxcpm/`: it must not shadow 
   nodes.py               VoxCPMModelLoader, VoxCPMGenerate; model cache, AUDIO <-> temporary WAV
 js/                      frontend, one file per node (WEB_DIRECTORY)
   random_image.js        file dropdown, randomize button, drag & drop, preview
-  image_picker.js        Image Picker UI: preview, Choose / ◀ ▶ / Upload buttons
+  image_picker.js        Image Picker UI: preview, Choose / ◀ ▶ / Upload / Crop buttons
+  bart_crop_editor.js    the crop box: drag geometry (plain functions) and the overlay, shared by Image Picker and Smart Load Image
   bart_image_gallery.js  the shared full-screen touch gallery (no extension of its own)
+  image_collage.js       Image Collage Picker UI: modes, the square preview, Choose / Clear / Upload; bart_collage_logic.js holds its layout
   smart_load_image.js    crop editor: draw / move / resize, aspect lock, snap grid, upload + drag & drop
   random_booru.js        🎲/↧ buttons, preview, info line, last_post_id persistence
   random_prompts52.js    🎲/↧ buttons, per-generator widget show/hide, prompt display
@@ -1089,11 +1158,12 @@ CONTRIBUTING.md          how to add a node sub-package, and the documentation te
 - The Lora Selector has been run with ComfyUI's real LoRA code on a tiny stand-in network, not on a real checkpoint (none was installed here); the application itself is ComfyUI's `load_lora_for_models`, driven in the same way as the stock Load LoRA.
 - The Model Selector has loaded one real file (a tiny pixel-space VAE); checkpoints, diffusion models, text encoders, CLIP vision and GGUF through a real loader pack are covered by stand-ins and header-shaped sample files, not real downloads.
 - The Patch Panel has been tried in the classic canvas of one frontend version (1.55.14); the Vue-nodes mode and subgraphs have not been tried.
+- The Image Collage Picker has not been wired into the real MiniMax H3 node (no API key here), and how well that model tells apart the people in one collaged reference picture is **not known**: see its notes.
 - Easy Ollama has been run against one small vision model; with the context left unset the server's own choice (here 262144, 33 GB) is not something the node can prevent, only report: keep `num_ctx` in the settings.
 - The VoxCPM nodes have been run only against a stand-in `voxcpm` package: no audio from the real package and weights has been produced by this pack, and the package's pinned dependencies (gradio 6, datasets 3, Python < 3.13) may not fit your ComfyUI environment.
 - The YuE2 nodes have run end to end on Apple MPS (slow: ~13 min for a 98 s track) but not on CUDA, and not inside a ComfyUI graph with the real `yue2` package installed.
 - WAN Latent Trim Start has been checked against ComfyUI's own node and on empty latents, not on a real WAN generation (see its **Verified** row).
 - The anatomy filter's judgement quality depends entirely on the vision model you pick; it has been exercised on a few synthetic images only. Calibrate on your own.
 - Image Picker has not been tried on a physical touch device (see its **Verified** row), and it lists at most the first 5000 images of a folder (by name).
-- Smart Load Image's crop editor has been driven with a mouse only; its touch handling (one pointer at a time, 32 px handle targets) is covered by the geometry tests and code reading, not by a finger on a screen.
+- The crop editor (Smart Load Image and Image Picker's **✂ Crop**) has been driven with a mouse only; its touch handling (one pointer at a time, 32 px handle targets) is covered by the geometry tests and code reading, not by a finger on a screen.
 - MiniMax H3 Prompt: Interrupt doesn't cancel a request already waiting on Ollama; its outputs have not been wired into the real MiniMax video nodes. The CLIP backend has been run with a real Qwen3-4B encoder for one short T2VA prompt (see its **Verified** row) and with a stand-in CLIP object and unit tests for the rest; how well small encoders handle `story`, `ref` or long prompts is unknown.

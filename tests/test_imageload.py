@@ -32,6 +32,22 @@ class TestImageLoad(unittest.TestCase):
         data = (self.np.random.default_rng(seed).random((height, width, channels)) * 255).astype(self.np.uint8)
         return self.Image.fromarray(data)
 
+    # ---- the size the loaders deliver (the crop editor's coordinate space)
+    def test_upright_size_swaps_for_a_rotated_exif_and_matches_load_frames(self):
+        for orientation, swapped in ((1, False), (3, False), (6, True), (8, True), (5, True)):
+            with self.subTest(orientation=orientation):
+                exif = self.Image.Exif()
+                exif[0x0112] = orientation
+                self.noise(60, 40).save(self.path("o.jpg"), exif=exif)
+                size = self.imageload.upright_size(self.path("o.jpg"))
+                self.assertEqual(size, (40, 60) if swapped else (60, 40))
+                rgb, _ = self.imageload.load_frames(self.path("o.jpg"))
+                self.assertEqual((rgb.shape[2], rgb.shape[1]), size)
+
+    def test_upright_size_of_a_plain_png(self):
+        self.noise(30, 20).save(self.path("p.png"))
+        self.assertEqual(self.imageload.upright_size(self.path("p.png")), (30, 20))
+
     # ---- damaged files
     def test_a_truncated_jpeg_still_loads(self):
         buffer = io.BytesIO()
