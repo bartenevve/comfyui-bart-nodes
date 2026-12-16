@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { fetchLoras, openLoraPicker } from "./bart_lora_picker.js";
+import { attachRowDrag } from "./bart_row_drag.js";
 
 const NODE_NAME = "LoraSelector";
 const MAX_ROWS = 64;
@@ -137,47 +138,19 @@ app.registerExtension({
                 });
             }
 
-            // Drag a row by its handle to change the order (mouse, finger or pen). The dragged row follows the
-            // pointer, a line shows where it will land, and the rows move when it is dropped.
+            // Drag a row by its handle to change the order (see bart_row_drag.js)
             function attachDrag(handle, line, index) {
-                handle.addEventListener("pointerdown", (event) => {
-                    if (event.button !== undefined && event.button !== 0) return;
-                    event.preventDefault();
-                    const lines = [...box.children].slice(0, toStack(rows).length);
-                    if (lines.length < 2) return;
-                    handle.setPointerCapture(event.pointerId);
-                    const centers = lines.map((el) => {
-                        const rect = el.getBoundingClientRect();
-                        return rect.top + rect.height / 2;
-                    });
-                    const startY = event.clientY;
-                    let target = index;
-                    line.style.opacity = "0.6";
-                    line.style.position = "relative";
-                    line.style.zIndex = "5";
-                    const move = (e) => {
-                        const dy = e.clientY - startY;
-                        line.style.transform = `translateY(${dy}px)`;
-                        const probe = centers[index] + dy;
-                        target = centers.reduce((best, c, i) => (Math.abs(c - probe) < Math.abs(centers[best] - probe) ? i : best), index);
-                        lines.forEach((el, i) => {
-                            el.style.boxShadow = i === target && target !== index ? (target > index ? "0 3px 0 #4aa3ff" : "0 -3px 0 #4aa3ff") : "";
-                        });
-                    };
-                    const finish = (e) => {
-                        handle.removeEventListener("pointermove", move);
-                        handle.removeEventListener("pointerup", finish);
-                        handle.removeEventListener("pointercancel", finish);
-                        if (e.type === "pointerup" && target !== index) {
-                            const [moved] = rows.splice(index, 1);
-                            rows.splice(target, 0, moved);
-                            commit();
-                        }
-                        render();
-                    };
-                    handle.addEventListener("pointermove", move);
-                    handle.addEventListener("pointerup", finish);
-                    handle.addEventListener("pointercancel", finish);
+                attachRowDrag({
+                    handle,
+                    line,
+                    index,
+                    getLines: () => [...box.children].slice(0, toStack(rows).length),
+                    onMove: (from, to) => {
+                        const [moved] = rows.splice(from, 1);
+                        rows.splice(to, 0, moved);
+                        commit();
+                    },
+                    onDone: render,
                 });
             }
 

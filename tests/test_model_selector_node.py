@@ -293,10 +293,16 @@ class TestNode(unittest.TestCase):
         value = changed("vae::gone.safetensors")
         self.assertNotEqual(value, value)  # nan
 
+    def test_the_list_of_models_does_not_change_what_is_loaded(self):
+        # `model` is the ON one; `models` only holds the other rows for the frontend
+        out = self.node.load("checkpoints::sdxl/model.safetensors", models='["checkpoints::sdxl/model.safetensors", "vae::ae.safetensors"]')
+        self.assertEqual(out, ("M", "C", "V", None, "model"))
+        self.assertEqual(self.kinds("checkpoint", "diffusion", "vae"), ["checkpoint"])
+
     def test_the_schema(self):
         spec = self.nodes.ModelSelector.INPUT_TYPES()
         self.assertEqual(list(spec["required"]), ["model"])
-        self.assertEqual(list(spec["optional"]), ["weight_dtype", "clip_type", "device"])
+        self.assertEqual(list(spec["optional"]), ["weight_dtype", "clip_type", "device", "models"])
         self.assertIn("stable_diffusion", spec["optional"]["clip_type"][0])
         self.assertEqual(self.nodes.ModelSelector.RETURN_TYPES, ("MODEL", "CLIP", "VAE", "CLIP_VISION", "STRING"))
         self.assertEqual(self.nodes.ModelSelector.RETURN_NAMES, ("model", "clip", "vae", "clip_vision", "name"))

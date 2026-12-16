@@ -177,6 +177,9 @@ class ModelSelector:
                                               "tooltip": "For a text encoder file: what it is meant for (see Load CLIP's recipes)."}),
                 "device": (DEVICES, {"default": "default", "advanced": True,
                                      "tooltip": "For a text encoder file: cpu keeps it off the GPU."}),
+                # the rows of the list on the node (a JSON array of ids), kept by the frontend: `model` above is the one
+                # that is ON and the only one this node ever loads; the list is just the models to switch between
+                "models": ("STRING", {"default": "[]", "multiline": False}),
             },
         }
 
@@ -217,7 +220,7 @@ class ModelSelector:
             return float("nan")
         return hashlib.sha256(f"{model}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()
 
-    def load(self, model, weight_dtype="default", clip_type="stable_diffusion", device="default"):
+    def load(self, model, weight_dtype="default", clip_type="stable_diffusion", device="default", models="[]"):
         try:
             path, key = _find(model)
         except FileNotFoundError as exc:
