@@ -36,8 +36,13 @@ DEFAULT_SETTINGS = json.dumps(DEFAULT_OPTIONS, indent=2)
 # keys of the settings JSON that are not model options: they go at the top level of the request
 # (Ollama's own fields) or steer the node
 TOP_LEVEL_KEYS = ("think", "keep_alive", "format", "system")
-NODE_KEYS = ("timeout", "image_max_side")
+NODE_KEYS = ("timeout", "image_max_side", "connect_timeout")
 DEFAULT_IMAGE_MAX_SIDE = 2048
+# Several servers: asked in the order of the list, the next one when a server does not answer, is busy (HTTP 429 / 503,
+# which is how Ollama says its queue is full) or does not have the model. `connect_timeout` (settings) is how long
+# a server gets to answer the quick "which models do you have" question before it counts as not answering.
+MAX_HOSTS = 16
+DEFAULT_CONNECT_TIMEOUT = 3
 
 # The node's "think" choice. `default` sends nothing (the model, or a `think` in the settings, decides); the others set
 # Ollama's `think`: a boolean for most thinking models, a level for the ones that have levels (gpt-oss).
@@ -79,6 +84,73 @@ def normalize_address(text):
     if port is None and "://" not in (text or "").strip():  # a bare host: Ollama's own port
         netloc = f"{netloc}:{DEFAULT_PORT}"
     return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}"
+
+
+def parse_hosts(text, address=""):
+    """The servers to ask, in order, as normalised base URLs.
+
+    `text` is the node's list: a JSON array of {"address": "...", "enabled": true} (a plain string stands for an
+    enabled row). Rows that are switched off are skipped and so are doubles. With no usable list the single `address`
+    is the only server, which is what the node did before there was a list.
+    """
+    rows = []
+    if (text or "").strip():
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            raise SettingsError("addresses is not valid JSON") from None
+        if not isinstance(data, list):
+            raise SettingsError("addresses must be a JSON list")
+        rows = data[:MAX_HOSTS]
+    bases = []
+    for row in rows:
+        if isinstance(row, str):
+            row = {"address": row, "enabled": True}
+        if not isinstance(row, dict) or row.get("enabled") is False:
+            continue
+        base = normalize_address(str(row.get("address") or ""))
+        if base not in bases:
+            bases.append(base)
+    return bases or [normalize_address(address)]
+
+
+def model_listed(model, names):
+    """Is `model` among the names a server lists? `llama3` is the same as `llama3:latest`."""
+    def full(name):
+        name = str(name or "").strip()
+        return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+    wanted = full(model)
+    return bool((model or "").strip()) and any(wanted == full(name) for name in names)
+
+
+def probe(base, model, timeout=DEFAULT_CONNECT_TIMEOUT):
+    """(state, detail) of one server, asked quickly: `ok` (it has the model), `missing` (it answers but does not have
+    it), `busy` (HTTP 429 / 503), `down` (no answer) or `unknown` (it answers, but not like an Ollama that lists its
+    models: a proxy; the caller just tries it)."""
+    try:
+        status, data = _request_json(base + "/api/tags", timeout=timeout)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, (socket.timeout, TimeoutError)):
+            return "down", f"no answer within {timeout} s"
+        return "down", _clip(reason, 200)
+    if status in (429, 503):
+        return "busy", f"HTTP {status}"
+    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("models"), list):
+        return "unknown", f"HTTP {status}"
+    names = [e.get("name") or e.get("model") for e in data["models"] if isinstance(e, dict)]
+    if not (model or "").strip() or model_listed(model, names):
+        return "ok", f"{len(names)} models"
+    return "missing", f"{len(names)} models, not {model}"
+
+
+def ping(address, model="", timeout=DEFAULT_CONNECT_TIMEOUT + 2):
+    """The node's address row asks this: what a server is doing right now. {address, state, detail, seconds}."""
+    base = normalize_address(address)
+    started = time.monotonic()
+    state, detail = probe(base, model, timeout)
+    return {"address": base, "state": state, "detail": detail, "seconds": round(time.monotonic() - started, 1)}
 
 
 def parse_settings(text):
@@ -237,14 +309,16 @@ def describe_response(data, options):
     return lines
 
 
-def run(address, model, prompt, images=(), settings="", think="default"):
+def run(address, model, prompt, images=(), settings="", think="default", addresses=""):
     """Ask Ollama. Returns (text, debug): never raises, every failure is described in `debug`.
 
     `think` is the node's choice (see THINK_CHOICES); anything but "default" replaces a `think` of the settings.
+    `addresses` is the node's list of servers (see parse_hosts): they are asked in order, and the next one is
+    tried when a server does not answer, is busy or does not have the model. Without a list, `address` alone.
     """
     debug = []
     try:
-        base = normalize_address(address)
+        hosts = parse_hosts(addresses, address)
         model = (model or "").strip()
         if not model:
             raise SettingsError("model is empty")
@@ -255,30 +329,66 @@ def run(address, model, prompt, images=(), settings="", think="default"):
         if chosen is not None:
             top = {**top, "think": chosen}
         timeout = node_number(node, "timeout", DEFAULT_TIMEOUT, 1)
+        connect_timeout = node_number(node, "connect_timeout", DEFAULT_CONNECT_TIMEOUT, 1)
         body = build_body(model, prompt, images, options, top)
     except SettingsError as exc:
         return "", f"ERROR: {exc}"
 
+    skipped = []  # (server, why) of the servers passed over
+    for position, base in enumerate(hosts):
+        last = position == len(hosts) - 1
+        if not last:  # a quick look first: a dead or model-less server must not cost a whole `timeout`
+            state, detail = probe(base, model, connect_timeout)
+            if state in ("down", "busy", "missing"):
+                reason = {"down": "not answering", "busy": "busy", "missing": "does not have the model"}[state] + f" ({detail})"
+                skipped.append((base, reason))
+                debug.append(f"skipped {base}: {reason}")
+                continue
+        kind, payload, lines = _ask_one(base, model, body, len(images), options, top, timeout)
+        if kind == "answer":
+            if len(hosts) > 1:
+                debug.append(f"answered by {base}" + (f" after passing over {len(skipped)}" if skipped else ""))
+            debug.extend(lines)
+            return _read_answer(base, model, payload, options, debug)
+        if kind == "skip":
+            skipped.append((base, payload[0]))
+            if not last:
+                debug.append(f"skipped {base}: {payload[0]}")
+                continue
+            if len(hosts) > 1:
+                debug.extend(lines)
+                debug.append("ERROR: no server could answer: " + " | ".join(f"{b}: {r}" for b, r in skipped))
+                return "", "\n".join(debug)
+            payload = payload[1]  # the only server: its own error, as ever
+        debug.extend(lines)
+        debug.append(payload)
+        return "", "\n".join(debug)
+    return "", "\n".join(debug)  # not reached: the last server is always asked
+
+
+def _ask_one(base, model, body, image_count, options, top, timeout):
+    """Ask one server. Returns (kind, payload, debug lines):
+    ("answer", the parsed answer, lines), ("skip", (reason, error line), lines) when another server may do better
+    (no answer, busy, a model it does not have), or ("fail", error line, lines) when the request itself is at fault."""
     size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
-    debug.append(f"POST {base}/api/chat | model: {model} | images: {len(images)} | request: {size / 1e6:.2f} MB")
-    debug.append(f"options: {json.dumps(options, ensure_ascii=False)}" + (f" | top-level: {json.dumps(top)}" if top else ""))
+    lines = [f"POST {base}/api/chat | model: {model} | images: {image_count} | request: {size / 1e6:.2f} MB"]
+    lines.append(f"options: {json.dumps(options, ensure_ascii=False)}" + (f" | top-level: {json.dumps(top)}" if top else ""))
     started = time.monotonic()
     try:
         status, raw = post_chat(base, body, timeout)
     except (socket.timeout, TimeoutError):
-        debug.append(f"ERROR: no answer within {timeout} s (set \"timeout\" in settings to wait longer)")
-        return "", "\n".join(debug)
+        text = f"no answer within {timeout} s"
+        return "skip", (text, f"ERROR: {text} (set \"timeout\" in settings to wait longer)"), lines
     except urllib.error.URLError as exc:
         reason = exc.reason
         if isinstance(reason, (socket.timeout, TimeoutError)):
-            debug.append(f"ERROR: no answer within {timeout} s (set \"timeout\" in settings to wait longer)")
-        else:
-            debug.append(f"ERROR: cannot reach {base}: {reason}")
-        return "", "\n".join(debug)
+            text = f"no answer within {timeout} s"
+            return "skip", (text, f"ERROR: {text} (set \"timeout\" in settings to wait longer)"), lines
+        return "skip", (f"cannot reach it: {reason}", f"ERROR: cannot reach {base}: {reason}"), lines
     except (http.client.HTTPException, OSError, ValueError) as exc:
-        debug.append(f"ERROR: the connection failed ({type(exc).__name__}: {_clip(exc, 300)})")
-        return "", "\n".join(debug)
-    debug.append(f"HTTP {status} in {time.monotonic() - started:.1f} s")
+        text = f"the connection failed ({type(exc).__name__}: {_clip(exc, 300)})"
+        return "skip", (text, f"ERROR: {text}"), lines
+    lines.append(f"HTTP {status} in {time.monotonic() - started:.1f} s")
 
     try:
         data = json.loads(raw)
@@ -286,15 +396,21 @@ def run(address, model, prompt, images=(), settings="", think="default"):
         data = None
     if status != 200:
         detail = data.get("error") if isinstance(data, dict) and "error" in data else raw
-        debug.append(f"ERROR: the server answered HTTP {status}: {_clip(detail)}")
-        return "", "\n".join(debug)
+        error = f"ERROR: the server answered HTTP {status}: {_clip(detail)}"
+        if status in (429, 503) or status >= 500:
+            return "skip", (f"busy or failing (HTTP {status})", error), lines
+        if status == 404 and "not found" in str(detail).lower():
+            return "skip", ("does not have the model", error), lines
+        return "fail", error, lines
     if not isinstance(data, dict):
-        debug.append(f"ERROR: the answer is not JSON: {_clip(raw, 800)}")
-        return "", "\n".join(debug)
+        return "fail", f"ERROR: the answer is not JSON: {_clip(raw, 800)}", lines
     if "error" in data:
-        debug.append(f"ERROR: {_clip(data['error'])}")
-        return "", "\n".join(debug)
+        return "fail", f"ERROR: {_clip(data['error'])}", lines
+    return "answer", data, lines
 
+
+def _read_answer(base, model, data, options, debug):
+    """(text, debug) from the parsed answer of a server."""
     message = data.get("message") if isinstance(data.get("message"), dict) else {}
     text = message.get("content") or ""
     debug.extend(describe_response(data, options))

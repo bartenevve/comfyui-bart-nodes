@@ -110,6 +110,178 @@ class WithServer(unittest.TestCase):
         self.addCleanup(self.server.close)
 
 
+def tags(*names):
+    """What /api/tags answers for a server that holds `names`."""
+    return (200, json.dumps({"models": [{"name": name, "model": name} for name in names]}))
+
+
+def free_port_url():
+    """An address nothing listens on (a server that was there and went away)."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return "http://127.0.0.1:%d" % port
+
+
+class TestSeveralServers(unittest.TestCase):
+    """The list of servers: asked in order; the next one when a server is down, busy or without the model."""
+
+    def setUp(self):
+        self.servers = []
+
+    def server(self, *models, **paths):
+        fake = FakeOllama()
+        fake.paths["/api/tags"] = tags(*models)
+        fake.paths.update(paths)
+        self.servers.append(fake)
+        self.addCleanup(fake.close)
+        return fake
+
+    def rows(self, *urls, off=()):
+        return json.dumps([{"address": url, "enabled": url not in off} for url in urls])
+
+    def ask(self, *urls, model="m", settings="", off=()):
+        return client.run("localhost", model, "hi", (), settings, "default", self.rows(*urls, off=off))
+
+    def chats(self, fake):
+        return [r for r in fake.requests if r["path"] == "/api/chat"]
+
+    def test_the_first_server_that_has_the_model_answers_and_the_others_are_not_touched(self):
+        first, second = self.server("m"), self.server("m")
+        text, debug = self.ask(first.url, second.url)
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertEqual((len(self.chats(first)), len(self.chats(second))), (1, 0))
+        self.assertEqual(second.requests, [])
+        self.assertIn(f"answered by {first.url}", debug)
+
+    def test_a_server_that_does_not_answer_is_passed_over(self):
+        second = self.server("m")
+        text, debug = self.ask(free_port_url(), second.url)
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertIn("skipped", debug)
+        self.assertIn("not answering", debug)
+        self.assertIn(f"answered by {second.url} after passing over 1", debug)
+
+    def test_a_busy_server_is_passed_over_at_the_look_and_in_the_chat(self):
+        busy_look = self.server("m", **{"/api/tags": (503, "{}")})
+        busy_chat = self.server("m")
+        busy_chat.behaviour = ("status", (503, json.dumps({"error": "server busy, please try again. maximum pending requests exceeded"})))
+        good = self.server("m")
+        text, debug = self.ask(busy_look.url, busy_chat.url, good.url)
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertEqual(self.chats(busy_look), [])  # never asked to generate: the look already said busy
+        self.assertEqual(len(self.chats(busy_chat)), 1)
+        self.assertEqual(len(self.chats(good)), 1)
+        self.assertIn("busy", debug)
+
+    def test_a_server_without_the_model_is_passed_over(self):
+        without, good = self.server("other:1b"), self.server("m:latest")
+        text, debug = self.ask(without.url, good.url, model="m")  # `m` is `m:latest`
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertEqual(self.chats(without), [])
+        self.assertIn("does not have the model", debug)
+
+    def test_a_404_model_not_found_from_the_chat_moves_on_too(self):
+        # a proxy that does not list its models, then a server that does not have the model after all
+        proxy = self.server(**{"/api/tags": (404, "{}")})
+        proxy.behaviour = ("status", (404, json.dumps({"error": "model 'm' not found"})))
+        good = self.server("m")
+        text, _debug = self.ask(proxy.url, good.url)
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertEqual(len(self.chats(proxy)), 1)  # a server that cannot say is simply tried
+
+    def test_the_order_of_the_list_is_the_order_of_asking(self):
+        a, b = self.server("m"), self.server("m")
+        self.ask(b.url, a.url)
+        self.assertEqual((len(self.chats(b)), len(self.chats(a))), (1, 0))
+
+    def test_a_row_that_is_switched_off_is_skipped_and_so_are_doubles(self):
+        a, b = self.server("m"), self.server("m")
+        self.ask(a.url, b.url, a.url, off=(a.url,))
+        self.assertEqual(a.requests, [])
+        self.assertEqual(len(self.chats(b)), 1)
+
+    def test_when_nobody_can_answer_every_reason_is_listed(self):
+        gone = free_port_url()
+        without = self.server("x")
+        last = self.server("m")
+        last.behaviour = ("status", (503, "{}"))
+        text, debug = self.ask(gone, without.url, last.url)
+        self.assertEqual(text, "")
+        self.assertIn("ERROR: no server could answer", debug)
+        for url in (gone, without.url, last.url):
+            self.assertIn(url, debug.split("ERROR: no server could answer")[1].splitlines()[0])
+
+    def test_a_bad_request_is_not_tried_elsewhere(self):
+        first, second = self.server("m"), self.server("m")
+        first.behaviour = ("status", (400, json.dumps({"error": "bad option"})))
+        text, debug = self.ask(first.url, second.url)
+        self.assertEqual(text, "")
+        self.assertIn("bad option", debug)
+        self.assertEqual(self.chats(second), [])  # the same request would fail there as well
+
+    def test_a_slow_server_moves_on_after_the_timeout(self):
+        slow, good = self.server("m"), self.server("m")
+        slow.behaviour = ("sleep", 3)
+        started = time.monotonic()
+        text, debug = self.ask(slow.url, good.url, settings='{"timeout": 1}')
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertLess(time.monotonic() - started, 2.9)
+        self.assertIn("no answer within 1 s", debug)
+
+    def test_one_server_costs_no_extra_request(self):
+        only = self.server("m")
+        client.run(only.url, "m", "hi", (), "", "default", self.rows(only.url))
+        self.assertEqual([r["path"] for r in only.requests], ["/api/chat"])
+        only.requests.clear()
+        client.run(only.url, "m", "hi")  # no list at all: the address alone, as it always was
+        self.assertEqual([r["path"] for r in only.requests], ["/api/chat"])
+
+    def test_without_a_usable_list_the_address_is_used(self):
+        only = self.server("m")
+        for text in ("", "[]", self.rows(only.url, off=(only.url,))):
+            only.requests.clear()
+            client.run(only.url, "m", "hi", (), "", "default", text)
+            self.assertEqual(len(self.chats(only)), 1, text)
+
+    def test_parse_hosts(self):
+        parse = client.parse_hosts
+        self.assertEqual(parse("", "box"), ["http://box:11434"])
+        self.assertEqual(parse('["a", {"address": "b:1", "enabled": false}, {"address": "http://c"}, "a"]', "z"),
+                         ["http://a:11434", "http://c"])
+        self.assertEqual(parse("[]", ""), ["http://localhost:11434"])
+        for bad in ("{", '{"a": 1}', '["ftp://x"]'):
+            with self.assertRaises(client.SettingsError):
+                parse(bad, "x")
+        self.assertEqual(len(parse(json.dumps([f"h{i}" for i in range(40)]), "")), client.MAX_HOSTS)
+
+    def test_the_look_and_the_ping(self):
+        have = self.server("qwen:8b", "llama3:latest")
+        self.assertEqual(client.probe(have.url, "qwen:8b")[0], "ok")
+        self.assertEqual(client.probe(have.url, "llama3")[0], "ok")
+        self.assertEqual(client.probe(have.url, "nope")[0], "missing")
+        self.assertEqual(client.probe(free_port_url(), "m")[0], "down")
+        self.assertEqual(client.ping(have.url, "")["state"], "ok")  # no model asked: it is simply there
+        self.assertEqual(client.ping(have.url, "nope")["state"], "missing")
+        odd = self.server(**{"/api/tags": (200, "<html>")})
+        self.assertEqual(client.probe(odd.url, "m")[0], "unknown")
+
+    def test_the_node_checks_and_passes_the_list(self):
+        node_module = module("ollama_chat.nodes") if HAS_IMAGING else None
+        if node_module is None:
+            self.skipTest("the node needs torch")
+        good = self.server("m")
+        node = node_module.BartEasyOllama()
+        out = node.execute("localhost", "m", "hi", addresses=self.rows(free_port_url(), good.url))
+        self.assertEqual(out["result"][0], "A story about two heroes.")
+        validate = node_module.BartEasyOllama.VALIDATE_INPUTS
+        self.assertTrue(validate(addresses=self.rows(good.url)))
+        self.assertIn("valid JSON", validate(addresses="{"))
+        self.assertIn("http(s)", validate(addresses='["ftp://x"]'))
+        self.assertTrue(validate(addresses=None))
+
+
 class TestAddress(unittest.TestCase):
     def test_a_bare_host_gets_http_and_the_ollama_port(self):
         for typed, want in (("localhost", "http://localhost:11434"), ("", "http://localhost:11434"),
@@ -703,7 +875,7 @@ class TestNode(WithServer):
 
     def test_the_answer_input_comes_after_settings(self):
         optional = list(self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
-        self.assertEqual(optional, ["images", "settings", "answer", "think", "use_answer"])
+        self.assertEqual(optional, ["images", "settings", "answer", "think", "use_answer", "addresses"])
 
     def test_schema(self):
         spec = self.nodes.BartEasyOllama.INPUT_TYPES()

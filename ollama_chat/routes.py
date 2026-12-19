@@ -90,3 +90,13 @@ async def check_think(request):
         settings if isinstance(settings, str) else "",
     )
     return problem or web.json_response(result)
+
+
+@PromptServer.instance.routes.post("/easy_ollama/ping")
+async def ping(request):
+    """What one server is doing right now (answering, busy, without the model, not there): a quick look at /api/tags."""
+    values, problem = await _body(request)
+    if problem:
+        return problem
+    result, problem = await _guarded(client.ping, str(values.get("address") or ""), str(values.get("model") or ""))
+    return problem or web.json_response(result)

@@ -1,0 +1,229 @@
+// The screen where an Ollama server address is chosen or typed, in the style of the model picker: a text field for
+// any address, and cards for the addresses already known (the ones on the node, those of other Easy Ollama nodes and
+// the ones used before), each with what the server is doing right now: answering, busy, without the model, not there.
+// Shared module for js/easy_ollama.js, with no extension of its own.
+//
+// Like the other pickers of this pack it is opened from a real DOM <button> and ignores taps in its first moments,
+// so the finger that opened it cannot choose anything.
+import { STATUS, hostKey } from "./bart_host_list_logic.js";
+
+const TAP_GUARD_MS = 350;
+const KNOWN_KEY = "bart_ollama_known_hosts";
+const MAX_KNOWN = 24;
+const PING_AT_ONCE = 4;
+const PING_TTL_MS = 10000;
+
+const pings = new Map(); // key -> { at, promise }
+
+// what /easy_ollama/ping says about `address` for `model` (cached for a few seconds)
+export function pingHost(address, model, force = false) {
+    const key = hostKey(address) + "|" + (model || "");
+    const hit = pings.get(key);
+    if (!force && hit && Date.now() - hit.at < PING_TTL_MS) return hit.promise;
+    const promise = fetch("/easy_ollama/ping", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address, model: model || "" }),
+    }).then(async (resp) => {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) return { state: "down", detail: data.error || "HTTP " + resp.status, seconds: 0 };
+        return data;
+    }).catch((error) => ({ state: "down", detail: String((error && error.message) || error), seconds: 0 }));
+    pings.set(key, { at: Date.now(), promise });
+    return promise;
+}
+
+function loadKnown() {
+    try {
+        const list = JSON.parse(localStorage.getItem(KNOWN_KEY) || "[]");
+        return Array.isArray(list) ? list.filter((item) => typeof item === "string") : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+export function rememberHost(address) {
+    const list = [address, ...loadKnown().filter((item) => hostKey(item) !== hostKey(address))].slice(0, MAX_KNOWN);
+    try {
+        localStorage.setItem(KNOWN_KEY, JSON.stringify(list));
+    } catch (e) {
+        /* private mode: the screen just forgets the addresses */
+    }
+}
+
+const STYLE = `
+.eoh-overlay{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.86);display:flex;justify-content:center;
+  font-family:system-ui,-apple-system,sans-serif;color:#eee}
+.eoh-panel{display:flex;flex-direction:column;width:100%;height:100%;max-width:900px;background:#1c1c1e;min-height:0}
+@media (min-width:900px){.eoh-overlay{padding:3vh 3vw}.eoh-panel{border-radius:14px;overflow:hidden;box-shadow:0 10px 50px rgba(0,0,0,.6)}}
+.eoh-head{display:flex;align-items:center;gap:8px;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));border-bottom:1px solid #333}
+.eoh-head input{flex:1;min-width:0;font-size:16px;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid #484848;
+  background:#2c2c2e;color:#eee;box-sizing:border-box}
+.eoh-btn{min-height:44px;min-width:44px;padding:0 14px;font-size:15px;border-radius:10px;border:1px solid #484848;background:#2c2c2e;
+  color:#eee;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;white-space:nowrap}
+.eoh-btn:active{background:#3a3a3c}
+.eoh-btn:disabled{opacity:.45;cursor:default}
+.eoh-btn.primary{background:#1d6f3a;border-color:#4ad37a}
+.eoh-note{padding:8px 12px;font-size:13px;opacity:.75;border-bottom:1px solid #333}
+.eoh-list{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:10px;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));grid-auto-rows:max-content;gap:10px;align-content:start}
+@media (max-width:520px){.eoh-list{grid-template-columns:minmax(0,1fr)}}
+.eoh-card{display:flex;flex-direction:column;gap:4px;padding:10px;background:#262628;border:2px solid transparent;border-radius:10px;color:inherit;
+  cursor:pointer;text-align:left;touch-action:manipulation;-webkit-tap-highlight-color:transparent;font:inherit;user-select:none;-webkit-user-select:none}
+.eoh-card.current{border-color:#4ad37a}
+.eoh-card .t{font-size:14px;font-weight:600;word-break:break-all;display:flex;gap:8px;align-items:baseline}
+.eoh-card .s{font-size:12px;opacity:.8}
+.eoh-dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+.eoh-empty{grid-column:1/-1;padding:24px;text-align:center;opacity:.7}
+.eoh-foot{padding:6px 12px calc(6px + env(safe-area-inset-bottom));font-size:12px;opacity:.75;border-top:1px solid #333}
+`;
+
+function injectStyle() {
+    if (document.getElementById("eoh-style")) return;
+    const style = document.createElement("style");
+    style.id = "eoh-style";
+    style.textContent = STYLE;
+    document.head.appendChild(style);
+}
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+let openScreen = null;
+
+/**
+ * Open the screen. `current` is the address being changed ("" when one is being added), `known` the addresses to show as
+ * cards (besides the ones remembered), `model` the model the node needs (so a card can say whether the server has it),
+ * `taken` the addresses already on the node. `onSelect(address)` gets the chosen or typed one.
+ */
+export function openHostPicker({ current = "", known = [], taken = [], model = "", onSelect }) {
+    if (openScreen) openScreen.close();
+    injectStyle();
+    const guardFrom = performance.now();
+    const guarded = () => performance.now() - guardFrom < TAP_GUARD_MS;
+
+    const overlay = el("div", "eoh-overlay");
+    const panel = el("div", "eoh-panel");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Choose an Ollama server");
+    const closeButton = el("button", "eoh-btn", "✕");
+    closeButton.type = "button";
+    const input = el("input");
+    input.type = "text";
+    input.placeholder = "Address: localhost, 192.168.1.5, myhost:11500, http://host:11434";
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
+    input.value = current;
+    const useButton = el("button", "eoh-btn primary", current ? "✓ Use" : "＋ Add");
+    useButton.type = "button";
+    const head = el("div", "eoh-head");
+    head.append(closeButton, input, useButton);
+    const note = el(
+        "div",
+        "eoh-note",
+        "The node asks its servers in the order of its list, and goes on to the next one when a server does not answer, is busy or does not have the model" +
+            (model ? ` (${model})` : "") + ". Type an address, or tap one below."
+    );
+    const list = el("div", "eoh-list");
+    const foot = el("div", "eoh-foot", "Dots: green answers and has the model · yellow answers without the model · orange busy · red not answering.");
+    panel.append(head, note, list, foot);
+    overlay.appendChild(panel);
+
+    let closed = false;
+    function close() {
+        if (closed) return;
+        closed = true;
+        if (openScreen && openScreen.close === close) openScreen = null;
+        document.removeEventListener("keydown", onKey, true);
+        overlay.remove();
+    }
+    function choose(address) {
+        const typed = String(address || "").trim();
+        if (!typed) return;
+        rememberHost(typed);
+        close();
+        if (onSelect) onSelect(typed);
+    }
+    function onKey(event) {
+        if (event.key === "Escape") {
+            event.stopPropagation();
+            close();
+        }
+    }
+    document.addEventListener("keydown", onKey, true);
+    closeButton.addEventListener("click", () => {
+        if (!guarded()) close();
+    });
+    overlay.addEventListener("click", (event) => {
+        if (event.target === overlay && !guarded()) close();
+    });
+    useButton.addEventListener("click", () => {
+        if (!guarded()) choose(input.value);
+    });
+    input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            choose(input.value);
+        }
+    });
+
+    // the cards: what is on this node and others, then what was used before, without doubles
+    const seen = new Set();
+    const addresses = [];
+    for (const address of [...known, ...taken, ...loadKnown()]) {
+        const key = hostKey(address);
+        if (!address || seen.has(key)) continue;
+        seen.add(key);
+        addresses.push(address);
+    }
+    if (!seen.has(hostKey("localhost"))) addresses.push("localhost");
+
+    const cards = new Map();
+    function paint(address, result) {
+        const card = cards.get(address);
+        if (!card) return;
+        const [color, text] = STATUS[result ? result.state : "checking"] || STATUS.unknown;
+        card.dot.style.background = color;
+        card.status.textContent = result ? `${text} · ${result.detail}${result.seconds ? ` · ${result.seconds} s` : ""}` : text;
+    }
+    for (const address of addresses) {
+        const card = el("button", "eoh-card" + (hostKey(address) === hostKey(current) ? " current" : ""));
+        card.type = "button";
+        const title = el("div", "t");
+        const dot = el("span", "eoh-dot");
+        title.append(dot, address);
+        const status = el("div", "s");
+        card.append(title, status);
+        const used = taken.some((item) => hostKey(item) === hostKey(address));
+        if (used && hostKey(address) !== hostKey(current)) card.append(el("div", "s", "already on the node: choosing it switches it on"));
+        card.addEventListener("click", () => {
+            if (!guarded()) choose(address);
+        });
+        list.appendChild(card);
+        cards.set(address, { dot, status });
+        paint(address, null);
+    }
+    if (!addresses.length) list.appendChild(el("div", "eoh-empty", "No addresses yet: type one above."));
+
+    // look at a few servers at a time: a dozen unreachable ones must not hold the screen back
+    (async () => {
+        const queue = addresses.slice();
+        const worker = async () => {
+            while (queue.length && !closed) {
+                const address = queue.shift();
+                paint(address, await pingHost(address, model));
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(PING_AT_ONCE, queue.length) }, worker));
+    })();
+
+    document.body.appendChild(overlay);
+    setTimeout(() => input.focus(), 50);
+    openScreen = { close };
+    return openScreen;
+}

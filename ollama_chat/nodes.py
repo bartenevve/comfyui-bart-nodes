@@ -99,6 +99,13 @@ class BartEasyOllama:
                     "tooltip": "On: a filled answer box is the answer and Ollama is skipped. Off: the box is not used, every run asks "
                                "Ollama and the new answer replaces what was in the box.",
                 }),
+                # the servers, in the order they are asked (a JSON list kept by the frontend, which also keeps `address` =
+                # the first one that is switched on). Appended last: widgets_values are positional.
+                "addresses": ("STRING", {
+                    "default": "[]",
+                    "tooltip": "The Ollama servers in the order they are asked: the next one is tried when a server does not "
+                               "answer, is busy (HTTP 429 / 503) or does not have the model. Empty: only `address`.",
+                }),
             },
         }
 
@@ -124,7 +131,8 @@ class BartEasyOllama:
         return hashlib.sha256(settings.encode("utf-8")).hexdigest()
 
     @classmethod
-    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None, think=None, use_answer=None):
+    def VALIDATE_INPUTS(cls, address=None, model=None, prompt=None, settings=None, answer=None, think=None, use_answer=None,
+                        addresses=None):
         # None = wired from another node, unknowable until execution
         if use_answer is not False and answer is not None and answer.strip():
             return True  # nothing will be sent, so the request fields do not matter
@@ -133,6 +141,8 @@ class BartEasyOllama:
         try:
             if address is not None:
                 client.normalize_address(address)
+            if addresses is not None:
+                client.parse_hosts(addresses, address or "")
             if model is not None and not model.strip():
                 return "model is empty"
             if prompt is not None and not prompt.strip():
@@ -146,11 +156,11 @@ class BartEasyOllama:
         return True
 
     def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, answer="", think="default",
-                use_answer=True, unique_id=None, extra_pnginfo=None):
+                use_answer=True, addresses="[]", unique_id=None, extra_pnginfo=None):
         if use_answer is not False and (answer or "").strip():
             kept = answer.strip()
             return {"result": (kept, f"saved answer used: {len(kept)} characters from the answer box, Ollama was not called")}
-        text, debug = self.chat(address, model, prompt, images, settings, think)
+        text, debug = self.chat(address, model, prompt, images, settings, think, addresses)
         if not text:
             # nothing to keep: the box stays as it is, and the frontend (the Generate button) is told why
             reason = next((line for line in debug.splitlines() if line.startswith("ERROR")), "Ollama sent an empty answer")
@@ -159,7 +169,7 @@ class BartEasyOllama:
         put_answer_in_workflow(extra_pnginfo, unique_id, text)
         return {"ui": {"answer": [text]}, "result": (text, debug)}
 
-    def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, think="default"):
+    def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, think="default", addresses="[]"):
         prelude = []
         encoded = []
         if images is not None:
@@ -170,5 +180,5 @@ class BartEasyOllama:
                 prelude.append("images sent: " + ", ".join(labels))
             except (client.SettingsError, ValueError, TypeError, AttributeError) as exc:
                 return ("", f"ERROR: the images could not be prepared: {exc}")
-        text, debug = client.run(address, model, prompt, encoded, settings, think if think in client.THINK_CHOICES else "default")
+        text, debug = client.run(address, model, prompt, encoded, settings, think if think in client.THINK_CHOICES else "default", addresses)
         return (text, "\n".join(prelude + [debug]) if prelude else debug)
