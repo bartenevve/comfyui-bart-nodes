@@ -152,7 +152,9 @@ class BartEasyOllama:
             return {"result": (kept, f"saved answer used: {len(kept)} characters from the answer box, Ollama was not called")}
         text, debug = self.chat(address, model, prompt, images, settings, think)
         if not text:
-            return {"result": (text, debug)}
+            # nothing to keep: the box stays as it is, and the frontend (the Generate button) is told why
+            reason = next((line for line in debug.splitlines() if line.startswith("ERROR")), "Ollama sent an empty answer")
+            return {"ui": {"problem": [reason]}, "result": (text, debug)}
         # the files this run makes carry the answer too (see put_answer_in_workflow); the frontend fills the box
         put_answer_in_workflow(extra_pnginfo, unique_id, text)
         return {"ui": {"answer": [text]}, "result": (text, debug)}

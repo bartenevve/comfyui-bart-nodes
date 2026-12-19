@@ -25,23 +25,58 @@ function subPrompt(output, id) {
     return keep;
 }
 
-// resolves when the queued prompt has ended (the node's onExecuted has filled the box by then); rejects when it failed
-function finished(promptId) {
-    return new Promise((resolve, reject) => {
-        const names = ["execution_success", "execution_error", "execution_interrupted"];
-        const timer = setTimeout(() => end(new Error("no answer in time")), 30 * 60 * 1000);
-        const listener = (event) => {
-            if ((event.detail || {}).prompt_id !== promptId) return;
-            end(event.type === "execution_success" ? null : new Error((event.detail || {}).exception_message || "failed, see the message"));
-        };
-        function end(error) {
+// Watches how runs end, from BEFORE a prompt is queued: with a fast (or cached) answer the run can be over before
+// api.queuePrompt() has even returned, and listening only afterwards would miss the event and wait for ever.
+// wait(promptId) resolves when that prompt has ended (the node's onExecuted has filled the box by then) and rejects
+// when it failed; stop() must always be called. The server's history is asked as well, as a safety net.
+function watchRuns() {
+    const names = ["execution_success", "execution_error", "execution_interrupted"];
+    const ended = new Map(); // prompt_id -> the event that ended it
+    const waiting = new Map(); // prompt_id -> { resolve, reject }
+    const verdict = (type, detail) =>
+        type === "execution_success" ? null : new Error((detail || {}).exception_message || "failed, see the message");
+    const settle = (promptId, error) => {
+        const waiter = waiting.get(promptId);
+        if (!waiter) return;
+        waiting.delete(promptId);
+        if (error) waiter.reject(error);
+        else waiter.resolve();
+    };
+    const listener = (event) => {
+        const detail = event.detail || {};
+        if (!detail.prompt_id) return;
+        ended.set(detail.prompt_id, { type: event.type, detail });
+        settle(detail.prompt_id, verdict(event.type, detail));
+    };
+    for (const name of names) api.addEventListener(name, listener);
+    let timer = null;
+    let poll = null;
+    return {
+        wait(promptId) {
+            return new Promise((resolve, reject) => {
+                const done = ended.get(promptId);
+                if (done) return done.type === "execution_success" ? resolve() : reject(verdict(done.type, done.detail));
+                waiting.set(promptId, { resolve, reject });
+                timer = setTimeout(() => settle(promptId, new Error("no answer in time")), 30 * 60 * 1000);
+                poll = setInterval(async () => {
+                    try {
+                        const resp = await fetch("/history/" + encodeURIComponent(promptId));
+                        const entry = (await resp.json())[promptId];
+                        const status = entry && entry.status;
+                        if (status && status.completed) settle(promptId, null);
+                        else if (status && status.status_str === "error") settle(promptId, new Error("failed, see the message"));
+                    } catch (e) {
+                        /* the events are still coming */
+                    }
+                }, 3000);
+            });
+        },
+        stop() {
             clearTimeout(timer);
+            clearInterval(poll);
             for (const name of names) api.removeEventListener(name, listener);
-            if (error) reject(error);
-            else resolve();
-        }
-        for (const name of names) api.addEventListener(name, listener);
-    });
+        },
+    };
 }
 
 app.registerExtension({
@@ -64,6 +99,8 @@ app.registerExtension({
                     app.graph.setDirtyCanvas(true, true);
                 };
                 label("⏳ Generating…");
+                node.easyOllamaProblem = "";
+                const runs = watchRuns(); // before queueing: the run may end before queuePrompt returns
                 try {
                     // Runs only this node and what feeds it, with an empty answer so that it asks Ollama even though
                     // the box is filled; its executed message (below) then replaces the box. The graph is not run.
@@ -74,11 +111,13 @@ app.registerExtension({
                     sub[String(node.id)].inputs.use_answer = true; // the button always makes a new answer, whatever the switch says
                     const queued = await api.queuePrompt(0, { output: sub, workflow });
                     if (!queued || !queued.prompt_id) throw new Error("the server did not accept the run");
-                    await finished(queued.prompt_id);
-                    label(BUTTON_LABEL);
+                    await runs.wait(queued.prompt_id);
+                    // the run itself went through, but Ollama gave nothing (not reachable, an HTTP error, an empty answer)
+                    label(node.easyOllamaProblem ? "⚠ " + node.easyOllamaProblem.slice(0, 60) : BUTTON_LABEL);
                 } catch (error) {
                     label("⚠ " + String((error && error.message) || error).slice(0, 60));
                 } finally {
+                    runs.stop();
                     busy = false;
                 }
             });
@@ -162,6 +201,7 @@ app.registerExtension({
         const onExecuted = nodeType.prototype.onExecuted;
         nodeType.prototype.onExecuted = function (message) {
             if (onExecuted) onExecuted.apply(this, arguments);
+            if (message && message.problem) this.easyOllamaProblem = String(message.problem[0] || "");
             if (!message || !message.answer) return;
             const answerWidget = widgetOf(this, "answer");
             if (answerWidget) {

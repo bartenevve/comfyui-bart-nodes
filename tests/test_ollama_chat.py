@@ -615,7 +615,15 @@ class TestNode(WithServer):
         out = self.run_node()
         self.assertEqual(out["result"][0], "")
         self.assertIn("boom", out["result"][1])
-        self.assertNotIn("ui", out)
+        self.assertNotIn("answer", out["ui"])  # nothing for the box ...
+        self.assertTrue(out["ui"]["problem"][0].startswith("ERROR") and "boom" in out["ui"]["problem"][0])  # ... but the button is told why
+
+    def test_an_empty_answer_without_an_error_is_reported_too(self):
+        self.server.behaviour = ("status", (200, json.dumps({"message": {"role": "assistant", "content": ""}, "done": True})))
+        out = self.run_node()
+        self.assertEqual(out["result"][0], "")
+        self.assertEqual(len(out["ui"]["problem"]), 1)
+        self.assertNotIn("answer", out["ui"])
 
     def test_validation_of_a_saved_answer(self):
         validate = self.nodes.BartEasyOllama.VALIDATE_INPUTS
