@@ -84,11 +84,13 @@ except Exception:
     logger.exception("comfyui-bart-nodes: LoraSelector failed to load, skipping it")
 
 try:
-    from .ollama_chat.nodes import BartEasyOllama
+    from .ollama_chat.nodes import BartEasyOllama, BartEasyOllamaSimple
     from .ollama_chat import routes as ollama_chat_routes  # noqa: F401  registers /easy_ollama
 
     NODE_CLASS_MAPPINGS["BartEasyOllama"] = BartEasyOllama
-    NODE_DISPLAY_NAME_MAPPINGS["BartEasyOllama"] = "Bart's Easy Ollama \U0001f999"
+    NODE_DISPLAY_NAME_MAPPINGS["BartEasyOllama"] = "Bart's Easy Ollama (Advanced) \U0001f999"
+    NODE_CLASS_MAPPINGS["BartEasyOllamaSimple"] = BartEasyOllamaSimple
+    NODE_DISPLAY_NAME_MAPPINGS["BartEasyOllamaSimple"] = "Bart's Easy Ollama (Simple) \U0001f999"
 except Exception:
     logger.exception("comfyui-bart-nodes: BartEasyOllama failed to load, skipping it")
 

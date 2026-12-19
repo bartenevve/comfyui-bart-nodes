@@ -15,7 +15,8 @@ Custom nodes for ComfyUI: smarter ways to **pick** an image (any folder, a touch
 | [**Bart's Anatomy Defect Filter (Ollama) 🔍**](#anatomy-defect-filter) | `Image` | splits images into `passed` / `failed` by asking an Ollama **vision model** about anatomy defects | an Ollama server with a vision chat model |
 | [**Bart's Load Random Prompt (52prompts) 🎲**](#load-random-prompt-52prompts) | `Text` | outputs a random text prompt from one of 20 generators on [52prompts.com](https://52prompts.com/) | internet access |
 | [**Bart's MiniMax H3 Prompt Helper (Ollama/Clip) 🎬**](#minimax-h3-prompt) | `Text` | writes ready-to-use **MiniMax H3 video prompts** with a local LLM (Ollama, or a text-LLM CLIP inside ComfyUI); a Generate button fills the result without running the graph | an Ollama server + a chat model, or a Qwen / Gemma CLIP |
-| [**Bart's Easy Ollama 🦙**](#easy-ollama) | `Text` | the plainest **Ollama call**: address, model, prompt, optional images, a JSON of options in; the answer and a debug text out | an Ollama server (a vision model for images) |
+| [**Bart's Easy Ollama (Advanced) 🦙**](#easy-ollama) | `Text` | the plainest **Ollama call**: address, model, prompt, optional images, a JSON of options in; the answer and a debug text out | an Ollama server (a vision model for images) |
+| [**Bart's Easy Ollama (Simple) 🦙**](#easy-ollama-simple) | `Text` | the **short form** of the Ollama call: a prompt and the settings, with the **servers and the model chosen by two buttons**; the answer and a debug text out | an Ollama server (a vision model for images) |
 | [**Bart's Simple concatenate 🔗**](#simple-concatenate) | `Text` | joins **any number of inputs** (text, numbers, ...) into one text; a new input appears as the last one is connected; the separator is the only setting | a ComfyUI with dynamic inputs |
 | [**Bart's Lora Selector 🎛️**](#lora-selector) | `Model` | **several LoRAs on one node**, each with a switch and a strength, chosen on a screen that shows trigger words, model family and recommended settings, with filter and search | nothing beyond ComfyUI |
 | [**Bart's Model Selector 🧩**](#model-selector) | `Model` | loads **any model file** (checkpoint, diffusion model, text encoder, VAE, CLIP vision; safetensors, ckpt, GGUF) from **whichever model folder** it lies in, chosen on a screen with **filters and the file's characteristics**; gives model, clip, vae, clip_vision as the file holds them, and the name | nothing beyond ComfyUI (GGUF needs a GGUF loader pack) |
@@ -560,11 +561,11 @@ The list outputs make a video node fed by `prompt` + `duration` run once per cli
 
 ## Easy Ollama
 
-The plainest way to ask a local **Ollama** something, with or without images. Every setting is on the node, and every one can also be fed by a link.
+The plainest way to ask a local **Ollama** something, with or without images. There are **two nodes** with the same engine (the same servers, the same settings, the same debug text): **Bart's Easy Ollama (Simple) 🦙**, the short form ([below](#easy-ollama-simple)), and **Bart's Easy Ollama (Advanced) 🦙**, the full one that this section describes: every setting is on the node, and every one can also be fed by a link. (Before 0.30.0 the Advanced node was called just *Bart's Easy Ollama*; only the title changed, the class key is the same, so every saved workflow loads as it did.)
 
 | | |
 | --- | --- |
-| **Class · category** | `BartEasyOllama` · `Bart's nodes/Text` (the class key is `Bart`-prefixed on purpose: ComfyUI keeps one node per key across all packs and silently lets the pack loaded last win, and the plain `OllamaChat` of the comfyui-ollama pack took the node's place; before 0.21.2 the key was `OllamaChat`, so a graph saved with it needs the node added again) |
+| **Class · category** | `BartEasyOllama` (Advanced) · `Bart's nodes/Text` (the class key is `Bart`-prefixed on purpose: ComfyUI keeps one node per key across all packs and silently lets the pack loaded last win, and the plain `OllamaChat` of the comfyui-ollama pack took the node's place; before 0.21.2 the key was `OllamaChat`, so a graph saved with it needs the node added again) |
 | **Example workflow** | [`15_easy_ollama.json`](example_workflows/15_easy_ollama.json) |
 | **Needs** | an Ollama server; for images a vision model (tested: `qwen3-vl:2b-instruct`, 1.9 GB) |
 | **Network** | outbound to the addresses of the list (just `address` when there is no list) only: `POST /api/chat` (then a `GET /api/ps` for the debug text); for the model picker `GET /api/tags` and `POST /api/show`; for the thinking test one small `POST /api/chat` |
@@ -632,6 +633,20 @@ One prompt, many videos: ask once, keep the answer, reuse it.
 - **Re-running.** With the box empty and a random seed (`-1`, the default, or none) every queue asks again; with a fixed `seed`, unchanged inputs reuse the previous answer (ComfyUI's cache), and a changed seed asks again. With the box filled nothing is asked (see above).
 - A redirect from the server is not followed, and a response over 64 MB is refused. Interrupt does not stop a request in progress.
 - Not a chat: one prompt, one answer, no history.
+
+### Easy Ollama Simple
+
+**Bart's Easy Ollama (Simple) 🦙** is the Advanced node cut down to what most graphs need.
+
+| | |
+| --- | --- |
+| **Class · category** | `BartEasyOllamaSimple` · `Bart's nodes/Text` |
+| **Example workflow** | [`22_easy_ollama_simple.json`](example_workflows/22_easy_ollama_simple.json) |
+| **Fields** | `prompt` and `settings` (the same JSON as the Advanced node's, with the same defaults; a `think` in it works as it does there). An optional `images` input, as in the Advanced node. Output: `text` and `debug`. |
+| **🌐 Servers: …** | A button (it shows the first server that is ON, and `(+2)` when more are) that opens **the server list on one screen**: the servers in the order they are asked (**ON / OFF**, drag **⋮⋮** to reorder, **✕**), a field to type any address, **cards of the addresses known** from other Easy Ollama nodes (of both kinds) and used before (tap one to add it), and a **dot** on each server (green answers and has the model, yellow answers without the model, orange busy, red not answering). One server always stays ON. The servers are tried from the top and the next one is taken when a server does not answer, is busy or lacks the model, exactly as described for the Advanced node. |
+| **📋 Model: …** | A button (it shows the model) that opens the model picker (abilities, filters, search, sorting, details) for **the first server that is ON**; **Use this model** writes the name. |
+| **Not here** | The saved answer box, `use_answer`, the `think` choice, **Generate answer now**, **Clear answer** and **Test thinking**: the node asks Ollama on every queue (a random seed means a new answer each time; a fixed `seed` in `settings` lets ComfyUI reuse the answer for the same inputs). Use the Advanced node for those. |
+| **Under the buttons** | `address`, `model` and `addresses` are ordinary string inputs, only hidden behind the buttons: the saved workflow, the API format and a link from another node still set them. Both nodes can sit in one graph; nothing is shared between them but the list of known addresses. |
 
 ---
 
@@ -997,6 +1012,7 @@ Wraps [OpenBMB/VoxCPM](https://github.com/OpenBMB/VoxCPM), a tokenizer-free text
 | [`15_easy_ollama.json`](example_workflows/15_easy_ollama.json) | Easy Ollama: Load Image → a vision model → the answer and the debug text |
 | [`16_lora_selector.json`](example_workflows/16_lora_selector.json) | Lora Selector: Load Checkpoint → several LoRAs with switches and strengths → the names of the LoRAs in use |
 | [`21_image_collage.json`](example_workflows/21_image_collage.json) | Image Collage Picker: four random images of the input folder glued into one square, the file names in grid order |
+| [`22_easy_ollama_simple.json`](example_workflows/22_easy_ollama_simple.json) | Easy Ollama (Simple): Load Image → a vision model chosen with the buttons → the answer and the debug text |
 
 **`12_all_nodes.json`** has thirteen groups; the first five are listed here, the others are described in the Note at its top. They don't depend on each other, so mute or bypass the ones you don't need (select the group's nodes, `Ctrl+M` to mute, `Ctrl+B` to bypass):
 
@@ -1025,7 +1041,7 @@ The examples were loaded back into a real ComfyUI frontend (01-05 and 09-13) and
 | WAN Latent Trim Start | none | none | — |
 | YuE2 nodes | Hugging Face (weights, once) | none | — |
 | VoxCPM nodes | Hugging Face (weights, once), ModelScope (optional denoiser) | none | the `voxcpm` package and its pinned dependencies; cloning someone's voice is on you |
-| Easy Ollama | the addresses of the list | `POST /easy_ollama/models`, `/check_think`, `/ping` | your prompt and images go to that server; the two routes take the address from the caller, so anyone who can reach ComfyUI's port can make this machine ask an Ollama (or any http(s)) address for its model list or one tiny test answer (only parsed values come back, JSON only, 64 KB, at most 4 at once); the picker lists at most 200 models |
+| Easy Ollama (both nodes) | the addresses of the list | `POST /easy_ollama/models`, `/check_think`, `/ping` | your prompt and images go to that server; the two routes take the address from the caller, so anyone who can reach ComfyUI's port can make this machine ask an Ollama (or any http(s)) address for its model list or one tiny test answer (only parsed values come back, JSON only, 64 KB, at most 4 at once); the picker lists at most 200 models |
 | Lora Selector | none | `/lora_selector/*` | lists the names and metadata of the LoRA files to anyone who can reach the port; `POST /notes` writes one small file in the user folder (JSON only, 64 KB, known LoRA names only) |
 | Simple concatenate | none | none | — |
 | Format Detector | none | none | — |
@@ -1049,7 +1065,7 @@ The examples were loaded back into a real ComfyUI frontend (01-05 and 09-13) and
 
 ## Tests
 
-The logic is covered by unit tests (450+; they need no ComfyUI and no network, and the ones that need torch skip themselves without it): file selection and the sequential / increment rules (including the edit-serial handshake with the frontend), the shared image decoding (truncated, 16-bit, palette, EXIF and animated files, compared with the loaders it replaced), booru position selection, the download layer (against a local HTTP server: size and signature checks, redirects that leave the site, the cache limit, transient versus permanent failures) and the backends' parsers (Gelbooru HTML, Moebooru / dapi JSON), `IS_CHANGED` of every node called the way ComfyUI calls it, the 52prompts JavaScript interpreter (against inline fixtures, including its memory limits), the YuE2 helpers, the MiniMax H3 wrapper (against a faked Ollama) with its URL and option validation, the Image Picker's path safety / folder listing / thumbnail generation (also with many threads at once), the latent trim's frame math (and, with torch installed, the node against real tensors), the crop box clamping (also in Image Picker's fixed mode, and ignored in its pool modes) and, under `node` when installed, the crop editor's drag geometry, and the anatomy filter's verdict parsing and Ollama client (against a mocked server), the VoxCPM nodes (against a stand-in `voxcpm` package), the Model Selector (headers of every kind of model file, the folder scan, the loading per kind against stand-ins, GGUF, and under `node` when installed the list's rules: one row always ON), Format Detector (formats, sizes for every format at many megapixel values, the crop box, the node against real tensors), Simple concatenate (the text conversion and joining), the Lora Selector (LoRA headers and sidecars, notes, the stack, and the node against stand-ins for `comfy`), the Patch Panel's pair counting, naming and typing (under `node` when installed), the Image Collage Picker (the chosen list, the seeded pick, the grid cells, the drawing, the node, and the preview's layout against the node's under `node` when installed), and Easy Ollama (against local stand-in servers, several at once for the list of servers: down, busy, without the model, slow, in what order; and under `node` when installed the list's rules; against a local stand-in server that records what arrives, including requests with a `num_ctx` from 256 to 1,000,000, the think values, the model list with its abilities and the thinking check's verdicts).
+The logic is covered by unit tests (450+; they need no ComfyUI and no network, and the ones that need torch skip themselves without it): file selection and the sequential / increment rules (including the edit-serial handshake with the frontend), the shared image decoding (truncated, 16-bit, palette, EXIF and animated files, compared with the loaders it replaced), booru position selection, the download layer (against a local HTTP server: size and signature checks, redirects that leave the site, the cache limit, transient versus permanent failures) and the backends' parsers (Gelbooru HTML, Moebooru / dapi JSON), `IS_CHANGED` of every node called the way ComfyUI calls it, the 52prompts JavaScript interpreter (against inline fixtures, including its memory limits), the YuE2 helpers, the MiniMax H3 wrapper (against a faked Ollama) with its URL and option validation, the Image Picker's path safety / folder listing / thumbnail generation (also with many threads at once), the latent trim's frame math (and, with torch installed, the node against real tensors), the crop box clamping (also in Image Picker's fixed mode, and ignored in its pool modes) and, under `node` when installed, the crop editor's drag geometry, and the anatomy filter's verdict parsing and Ollama client (against a mocked server), the VoxCPM nodes (against a stand-in `voxcpm` package), the Model Selector (headers of every kind of model file, the folder scan, the loading per kind against stand-ins, GGUF, and under `node` when installed the list's rules: one row always ON), Format Detector (formats, sizes for every format at many megapixel values, the crop box, the node against real tensors), Simple concatenate (the text conversion and joining), the Lora Selector (LoRA headers and sidecars, notes, the stack, and the node against stand-ins for `comfy`), the Patch Panel's pair counting, naming and typing (under `node` when installed), the Image Collage Picker (the chosen list, the seeded pick, the grid cells, the drawing, the node, and the preview's layout against the node's under `node` when installed), and Easy Ollama, both nodes (against local stand-in servers, several at once for the list of servers: down, busy, without the model, slow, in what order; and under `node` when installed the list's rules; against a local stand-in server that records what arrives, including requests with a `num_ctx` from 256 to 1,000,000, the think values, the model list with its abilities and the thinking check's verdicts).
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -1129,9 +1145,9 @@ lora_selector/           Lora Selector (`LoraSelector`)
   metadata.py            safetensors header, family guess, sidecar files, my notes (no torch)
   selection.py           the stack of rows: parsing, checks, names output
   nodes.py, routes.py    the node; /lora_selector/list, /info, /preview, /notes
-ollama_chat/             Easy Ollama (`BartEasyOllama`)
+ollama_chat/             Easy Ollama (`BartEasyOllama` = Advanced, `BartEasyOllamaSimple`)
   client.py              address and settings parsing, the request, the HTTP call, the debug text (no torch)
-  nodes.py               the node; IMAGE batch -> base64 JPEGs; the answer written into the workflow the files carry
+  nodes.py               the two nodes; IMAGE batch -> base64 JPEGs; the answer written into the workflow the files carry
   routes.py              /easy_ollama/models, /check_think, /ping
 voxcpm_tts/              VoxCPM speech nodes (not `voxcpm/`: it must not shadow the package it wraps)
   selection.py           pure logic: presets, the (description)text prompt, generate() kwargs, a stdlib WAV writer
@@ -1144,7 +1160,8 @@ js/                      frontend, one file per node (WEB_DIRECTORY)
   image_collage.js       Image Collage Picker UI: modes, the square preview, Choose / Clear / Upload; bart_collage_logic.js holds its layout
   smart_load_image.js    crop editor: draw / move / resize, aspect lock, snap grid, upload + drag & drop
   model_selector.js      Model Selector UI: the list with one row ON; bart_model_list_logic.js holds the list rules, bart_row_drag.js the row dragging (also used by lora_selector.js)
-  easy_ollama.js         Easy Ollama UI: the server list, Generate / Clear / Choose model / Test thinking; bart_ollama_hosts.js is the address screen, bart_host_list_logic.js the list rules, bart_ollama_picker.js the model screen
+  easy_ollama.js         Easy Ollama (Advanced) UI: the server list, Generate / Clear / Choose model / Test thinking; bart_ollama_hosts.js is the address screen, bart_host_list_logic.js the list rules, bart_ollama_picker.js the model screen
+  easy_ollama_simple.js  Easy Ollama (Simple) UI: the Servers and Model buttons; bart_ollama_common.js holds the helpers both nodes share
   random_booru.js        🎲/↧ buttons, preview, info line, last_post_id persistence
   random_prompts52.js    🎲/↧ buttons, per-generator widget show/hide, prompt display
   minimax_h3.js          Generate/Regenerate button, stale-input hint, mode-dependent fields

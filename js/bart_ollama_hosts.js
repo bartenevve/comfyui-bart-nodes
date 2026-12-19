@@ -5,7 +5,8 @@
 //
 // Like the other pickers of this pack it is opened from a real DOM <button> and ignores taps in its first moments,
 // so the finger that opened it cannot choose anything.
-import { STATUS, hostKey } from "./bart_host_list_logic.js";
+import { STATUS, addHost, hostKey, moveRow, removeAt, toggleHost } from "./bart_host_list_logic.js";
+import { attachRowDrag } from "./bart_row_drag.js";
 
 const TAP_GUARD_MS = 350;
 const KNOWN_KEY = "bart_ollama_known_hosts";
@@ -75,6 +76,19 @@ const STYLE = `
 .eoh-card .s{font-size:12px;opacity:.8}
 .eoh-dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
 .eoh-empty{grid-column:1/-1;padding:24px;text-align:center;opacity:.7}
+.eoh-scroll{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:10px}
+.eoh-rows{display:flex;flex-direction:column;gap:8px}
+.eoh-row{display:flex;gap:8px;align-items:center;background:#262628;border-radius:10px;padding:6px 8px}
+.eoh-row.off .eoh-main{opacity:.5}
+.eoh-handle{min-width:26px;min-height:44px;display:flex;align-items:center;justify-content:center;cursor:grab;opacity:.55;
+  touch-action:none;user-select:none;-webkit-user-select:none;font-size:18px}
+.eoh-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.eoh-main .t{font-size:14px;font-weight:600;word-break:break-all;display:flex;gap:8px;align-items:baseline}
+.eoh-main .s{font-size:12px;opacity:.8}
+.eoh-btn.on{background:#1d6f3a;border-color:#4ad37a;font-weight:700;min-width:60px}
+.eoh-sub{margin:16px 2px 8px;font-size:13px;opacity:.75}
+.eoh-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+@media (max-width:520px){.eoh-grid{grid-template-columns:minmax(0,1fr)}}
 .eoh-foot{padding:6px 12px calc(6px + env(safe-area-inset-bottom));font-size:12px;opacity:.75;border-top:1px solid #333}
 `;
 
@@ -222,6 +236,189 @@ export function openHostPicker({ current = "", known = [], taken = [], model = "
         await Promise.all(Array.from({ length: Math.min(PING_AT_ONCE, queue.length) }, worker));
     })();
 
+    document.body.appendChild(overlay);
+    setTimeout(() => input.focus(), 50);
+    openScreen = { close };
+    return openScreen;
+}
+
+/**
+ * The whole server list on one screen, for the short form of the node: the servers in the order they are asked in
+ * (ON / OFF, drag to reorder, ✕), a field to add any address, and cards for the addresses known from other nodes and
+ * earlier. `rows` is [{ address, enabled }] (see bart_host_list_logic.js); every change goes to `onChange(rows)`.
+ * `model` is the model the node needs, so each dot can say whether that server has it.
+ */
+export function openHostList({ rows, known = [], model = "", onChange }) {
+    if (openScreen) openScreen.close();
+    injectStyle();
+    let current = rows.map((row) => ({ ...row }));
+    const guardFrom = performance.now();
+    const guarded = () => performance.now() - guardFrom < TAP_GUARD_MS;
+    const states = new Map(); // host key -> the last ping answer
+
+    const overlay = el("div", "eoh-overlay");
+    const panel = el("div", "eoh-panel");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Ollama servers");
+    const closeButton = el("button", "eoh-btn", "✕");
+    closeButton.type = "button";
+    closeButton.title = "Close";
+    const input = el("input");
+    input.type = "text";
+    input.placeholder = "Add a server: localhost, 192.168.1.5, myhost:11500, http://host:11434";
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
+    const addButton = el("button", "eoh-btn primary", "＋ Add");
+    addButton.type = "button";
+    const head = el("div", "eoh-head");
+    head.append(closeButton, input, addButton);
+    const note = el(
+        "div",
+        "eoh-note",
+        "The node asks the servers from the top, and goes on to the next one when a server does not answer, is busy or does not have the model" +
+            (model ? ` (${model})` : "") + ". Drag ⋮⋮ to change the order. One server always stays ON."
+    );
+    const scroll = el("div", "eoh-scroll");
+    const rowsBox = el("div", "eoh-rows");
+    const sub = el("div", "eoh-sub", "Other known addresses: tap one to add it");
+    const grid = el("div", "eoh-grid");
+    scroll.append(rowsBox, sub, grid);
+    const foot = el("div", "eoh-foot", "Dots: green answers and has the model · yellow answers without the model · orange busy · red not answering.");
+    panel.append(head, note, scroll, foot);
+    overlay.appendChild(panel);
+
+    let closed = false;
+    function close() {
+        if (closed) return;
+        closed = true;
+        if (openScreen && openScreen.close === close) openScreen = null;
+        document.removeEventListener("keydown", onKey, true);
+        overlay.remove();
+    }
+    function onKey(event) {
+        if (event.key === "Escape") {
+            event.stopPropagation();
+            close();
+        }
+    }
+    document.addEventListener("keydown", onKey, true);
+    closeButton.addEventListener("click", () => {
+        if (!guarded()) close();
+    });
+    overlay.addEventListener("click", (event) => {
+        if (event.target === overlay && !guarded()) close();
+    });
+
+    function change(next) {
+        current = next;
+        if (onChange) onChange(current.map((row) => ({ ...row })));
+        render();
+        look();
+    }
+    function add(address) {
+        const typed = String(address || "").trim();
+        if (!typed) return;
+        rememberHost(typed);
+        input.value = "";
+        change(addHost(current, typed));
+    }
+    addButton.addEventListener("click", () => {
+        if (!guarded()) add(input.value);
+    });
+    input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            add(input.value);
+        }
+    });
+
+    function statusOf(address) {
+        const result = states.get(hostKey(address));
+        const [color, text] = STATUS[result ? result.state : "checking"] || STATUS.unknown;
+        return { color, line: result ? `${text} · ${result.detail}${result.seconds ? ` · ${result.seconds} s` : ""}` : text };
+    }
+
+    function makeRow(row, index) {
+        const line = el("div", "eoh-row" + (row.enabled ? "" : " off"));
+        const handle = el("div", "eoh-handle", "⋮⋮");
+        handle.title = "Drag to change the order the servers are asked in";
+        attachRowDrag({
+            handle,
+            line,
+            index,
+            getLines: () => [...rowsBox.children],
+            onMove: (from, to) => change(moveRow(current, from, to)),
+            onDone: render,
+        });
+        const toggle = el("button", "eoh-btn" + (row.enabled ? " on" : ""), row.enabled ? "ON" : "OFF");
+        toggle.type = "button";
+        toggle.title = row.enabled ? "Asked. Switch off to leave it out (one server always stays on)." : "Switch this server on";
+        toggle.addEventListener("click", () => change(toggleHost(current, index)));
+        const { color, line: statusLine } = statusOf(row.address);
+        const main = el("div", "eoh-main");
+        const title = el("div", "t");
+        const dot = el("span", "eoh-dot");
+        dot.style.background = color;
+        title.append(dot, row.address);
+        main.append(title, el("div", "s", statusLine));
+        const remove = el("button", "eoh-btn", "✕");
+        remove.type = "button";
+        remove.title = current.length > 1 ? "Remove this server from the list" : "The node needs at least one server";
+        remove.disabled = current.length <= 1;
+        remove.addEventListener("click", () => change(removeAt(current, index)));
+        line.append(handle, toggle, main, remove);
+        return line;
+    }
+
+    function render() {
+        rowsBox.replaceChildren(...current.map(makeRow));
+        const taken = new Set(current.map((row) => hostKey(row.address)));
+        const seen = new Set(taken);
+        const cards = [];
+        for (const address of [...known, ...loadKnown()]) {
+            const key = hostKey(address);
+            if (!address || seen.has(key)) continue;
+            seen.add(key);
+            cards.push(address);
+        }
+        if (!seen.has(hostKey("localhost"))) cards.push("localhost");
+        grid.replaceChildren(
+            ...cards.map((address) => {
+                const card = el("button", "eoh-card");
+                card.type = "button";
+                const title = el("div", "t");
+                const dot = el("span", "eoh-dot");
+                const { color, line } = statusOf(address);
+                dot.style.background = color;
+                title.append(dot, address);
+                card.append(title, el("div", "s", line));
+                card.addEventListener("click", () => {
+                    if (!guarded()) add(address);
+                });
+                return card;
+            })
+        );
+        sub.style.display = cards.length ? "" : "none";
+    }
+
+    // look at a few servers at a time (the rows first): a dozen unreachable ones must not hold the screen back
+    async function look() {
+        const wanted = [...current.map((row) => row.address), ...[...grid.querySelectorAll(".t")].map((t) => t.textContent)];
+        const queue = wanted.filter((address, i) => wanted.findIndex((other) => hostKey(other) === hostKey(address)) === i && !states.has(hostKey(address)));
+        for (const address of queue) states.set(hostKey(address), null);
+        const worker = async () => {
+            while (queue.length && !closed) {
+                const address = queue.shift();
+                states.set(hostKey(address), await pingHost(address, model));
+                if (!closed) render();
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(PING_AT_ONCE, queue.length) }, worker));
+    }
+
+    render();
+    look();
     document.body.appendChild(overlay);
     setTimeout(() => input.focus(), 50);
     openScreen = { close };

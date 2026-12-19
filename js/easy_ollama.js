@@ -4,21 +4,11 @@ import { openOllamaPicker } from "./bart_ollama_picker.js";
 import { openHostPicker, pingHost } from "./bart_ollama_hosts.js";
 import { STATUS, addHost, firstOn, hostKey, moveRow, parseHosts, removeAt, replaceAt, serializeHosts, toggleHost } from "./bart_host_list_logic.js";
 import { attachRowDrag } from "./bart_row_drag.js";
+import { addressesOfOtherNodes, hideWidget, widgetOf } from "./bart_ollama_common.js";
 
 const NODE_NAME = "BartEasyOllama";
 const BUTTON_LABEL = "✨ Generate answer now";
 const PREVIEW_ID = "__easy_ollama_generate_preview";
-
-const widgetOf = (node, name) => (node.widgets || []).find((w) => w.name === name);
-
-// hide a widget without removing it: an unknown type is not drawn, its value still serializes
-function hideWidget(widget) {
-    widget.type = "easy_ollama_hidden";
-    widget.computeSize = () => [0, -4];
-    const el = widget.element || widget.inputEl;
-    if (el && el.style) el.style.display = "none";
-    widget.hidden = true;
-}
 
 function rowButton(label, extra = "") {
     const b = document.createElement("button");
@@ -78,10 +68,7 @@ function setupHosts(node, addressWidget, listStore) {
         checkAll();
     }
 
-    const others = () =>
-        (app.graph._nodes || [])
-            .filter((other) => other !== node && other.type === NODE_NAME)
-            .flatMap((other) => parseHosts((widgetOf(other, "addresses") || {}).value, "").map((row) => row.address));
+    const others = () => addressesOfOtherNodes(app.graph, node, parseHosts);
 
     function openFor(index) {
         openHostPicker({

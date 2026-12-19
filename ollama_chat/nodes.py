@@ -67,7 +67,8 @@ def put_answer_in_workflow(extra_pnginfo, unique_id, answer):
 
 
 class BartEasyOllama:
-    """The plainest possible Ollama call: address, model, prompt, optional images, a JSON of options."""
+    """The full Ollama call ("Advanced"): servers, model, prompt, optional images, a JSON of options, a think choice and
+    a saved answer that is kept with the workflow (and skips Ollama while it is filled)."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -182,3 +183,35 @@ class BartEasyOllama:
                 return ("", f"ERROR: the images could not be prepared: {exc}")
         text, debug = client.run(address, model, prompt, encoded, settings, think if think in client.THINK_CHOICES else "default", addresses)
         return (text, "\n".join(prelude + [debug]) if prelude else debug)
+
+
+class BartEasyOllamaSimple(BartEasyOllama):
+    """The short form ("Simple"): a prompt, the servers and the model (both chosen with buttons in the frontend) and the
+    settings. No saved answer, no think choice (a `think` in the settings does the same), no buttons that run the node.
+
+    Same engine as the Advanced node, so the servers are tried in order and the settings mean the same. `address`,
+    `model` and `addresses` are ordinary string inputs that the frontend hides behind the buttons; they stay inputs so a
+    workflow, the API format and a link from another node can still set them.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "address": ("STRING", {"default": client.DEFAULT_ADDRESS}),
+                "model": ("STRING", {"default": ""}),
+                "prompt": ("STRING", {"default": "", "multiline": True}),
+            },
+            "optional": {
+                "images": ("IMAGE",),
+                "settings": ("STRING", {"default": client.DEFAULT_SETTINGS, "multiline": True}),
+                "addresses": ("STRING", {
+                    "default": "[]",
+                    "tooltip": "The Ollama servers in the order they are asked: the next one is tried when a server does not "
+                               "answer, is busy (HTTP 429 / 503) or does not have the model. Empty: only `address`.",
+                }),
+            },
+        }
+
+    def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, addresses="[]"):
+        return self.chat(address, model, prompt, images, settings, "default", addresses)

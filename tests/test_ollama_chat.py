@@ -886,5 +886,67 @@ class TestNode(WithServer):
         self.assertEqual(self.nodes.BartEasyOllama.RETURN_NAMES, ("text", "debug"))
 
 
+@unittest.skipUnless(HAS_IMAGING, "torch, numpy and Pillow are needed")
+class TestSimpleNode(WithServer):
+    """BartEasyOllamaSimple: the short form of the node (prompt, servers, model, settings)."""
+
+    def setUp(self):
+        super().setUp()
+        import torch
+
+        self.torch = torch
+        self.nodes = module("ollama_chat.nodes")
+        self.simple = self.nodes.BartEasyOllamaSimple
+
+    def test_it_has_only_what_the_short_form_needs(self):
+        spec = self.simple.INPUT_TYPES()
+        self.assertEqual(list(spec["required"]), ["address", "model", "prompt"])
+        self.assertEqual(list(spec["optional"]), ["images", "settings", "addresses"])
+        self.assertNotIn("hidden", spec)  # nothing is written into the workflow
+        self.assertEqual(self.simple.RETURN_NAMES, ("text", "debug"))
+
+    def test_it_asks_ollama_every_time_and_returns_the_text(self):
+        node = self.simple()
+        for _ in range(2):
+            text, debug = node.execute(self.server.url, "m", "hi")
+            self.assertEqual(text, "A story about two heroes.")
+            self.assertIsInstance(debug, str)
+        self.assertEqual(len(self.server.requests), 2)
+        body = self.server.last_body()
+        self.assertEqual((body["model"], body["messages"][0]["content"]), ("m", "hi"))
+        self.assertNotIn("think", body)  # no think choice: a `think` of the settings does it
+
+    def test_a_think_in_the_settings_still_works(self):
+        self.simple().execute(self.server.url, "m", "hi", settings='{"think": "high"}')
+        self.assertEqual(self.server.last_body()["think"], "high")
+
+    def test_the_servers_are_tried_in_order(self):
+        text, debug = self.simple().execute(
+            "localhost", "m", "hi", addresses=json.dumps([{"address": free_port_url(), "enabled": True},
+                                                          {"address": self.server.url, "enabled": True}]))
+        self.assertEqual(text, "A story about two heroes.")
+        self.assertIn("skipped", debug)
+
+    def test_images_are_sent(self):
+        self.simple().execute(self.server.url, "m", "describe", self.torch.rand(2, 32, 32, 3), '{"image_max_side": 16}')
+        self.assertEqual(len(self.server.last_body()["messages"][0]["images"]), 2)
+
+    def test_checks_and_the_random_seed_work_as_in_the_advanced_node(self):
+        validate = self.simple.VALIDATE_INPUTS
+        self.assertTrue(validate(address="localhost", model="m", prompt="p"))
+        self.assertEqual(validate(model=""), "model is empty")
+        self.assertEqual(validate(prompt="  "), "prompt is empty")
+        self.assertIn("valid JSON", validate(addresses="{"))
+        value = self.simple.IS_CHANGED(client.DEFAULT_SETTINGS)
+        self.assertNotEqual(value, value)  # a random seed: nan, so every queue asks again
+        fixed = self.simple.IS_CHANGED('{"seed": 7}')
+        self.assertEqual(fixed, self.simple.IS_CHANGED('{"seed": 7}'))
+
+    def test_it_is_a_separate_node_from_the_advanced_one(self):
+        self.assertIsNot(self.simple, self.nodes.BartEasyOllama)
+        self.assertIn("answer", self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
+        self.assertNotIn("answer", self.simple.INPUT_TYPES()["optional"])
+
+
 if __name__ == "__main__":
     unittest.main()
