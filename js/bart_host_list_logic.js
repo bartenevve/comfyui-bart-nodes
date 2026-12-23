@@ -57,6 +57,23 @@ export function addHost(rows, address) {
     return [...rows, { address: typed, enabled: true }];
 }
 
+// The servers a search found, added in the order they were found (the rows already there stay where they are and are not
+// doubled). `localhost` is always the last row: the found servers go in before it, and a localhost row that was higher up
+// is moved down to the end. localhost is not added when it is not on the list.
+export function addFound(rows, addresses) {
+    const own = hostKey("localhost");
+    let next = rows.slice();
+    const local = next.filter((row) => hostKey(row.address) === own);
+    next = next.filter((row) => hostKey(row.address) !== own);
+    for (const address of addresses || []) {
+        const typed = String(address || "").trim();
+        if (!typed || next.length + local.length >= MAX_HOSTS) continue;
+        if (hostKey(typed) === own || next.some((row) => hostKey(row.address) === hostKey(typed))) continue;
+        next.push({ address: typed, enabled: true });
+    }
+    return withOneOn([...next, ...local]);
+}
+
 // the last ON row can not be switched off
 export function toggleHost(rows, index) {
     if (index < 0 || index >= rows.length) return rows;

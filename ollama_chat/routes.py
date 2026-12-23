@@ -8,12 +8,14 @@ import asyncio
 import concurrent.futures
 import functools
 import logging
+import threading
+import time
 import urllib.error
 
 from aiohttp import web
 from server import PromptServer
 
-from . import client
+from . import client, discover
 
 logger = logging.getLogger("comfyui-bart-nodes")
 
@@ -100,3 +102,37 @@ async def ping(request):
         return problem
     result, problem = await _guarded(client.ping, str(values.get("address") or ""), str(values.get("model") or ""))
     return problem or web.json_response(result)
+
+
+_scan_lock = threading.Lock()
+_last_scan = {"at": 0.0, "result": None}
+SCAN_CACHE_SECONDS = 20
+
+
+def _scan_once():
+    """One scan at a time, and a scan made a moment ago is handed out again (a double click must not scan twice)."""
+    if not _scan_lock.acquire(blocking=False):
+        return None  # a scan is running
+    try:
+        if _last_scan["result"] is not None and time.monotonic() - _last_scan["at"] < SCAN_CACHE_SECONDS:
+            return _last_scan["result"]
+        result = discover.scan()
+        _last_scan.update(at=time.monotonic(), result=result)
+        return result
+    finally:
+        _scan_lock.release()
+
+
+@PromptServer.instance.routes.post("/easy_ollama/discover")
+async def discover_servers(request):
+    """Ollama servers on this computer's own private networks (see discover.py). Takes no address: the body is only checked
+    to be JSON, so a page of another site cannot start a scan."""
+    _values, problem = await _body(request)
+    if problem:
+        return problem
+    result, problem = await _guarded(_scan_once)
+    if problem:
+        return problem
+    if result is None:
+        return _error("a scan is already running, wait for it", 429)
+    return web.json_response(result)

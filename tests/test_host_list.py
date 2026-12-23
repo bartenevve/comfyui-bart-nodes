@@ -49,6 +49,16 @@ out.replace = [
   L.replaceAt(R("a"), 0, ""),
 ];
 out.move = [L.moveRow(R("a", "b", "c"), 0, 2), L.moveRow(R("a", "b", "c"), 2, 0), L.moveRow(R("a", "b"), 0, 9)];
+out.found = [
+  L.addFound(R("localhost"), ["10.0.0.5", "10.0.0.9"]),            // before localhost, in the order found
+  L.addFound(R("a", "localhost", "b"), ["10.0.0.5"]),              // localhost goes last, the others keep their order
+  L.addFound(R("a", ["10.0.0.5", false]), ["10.0.0.5", "10.0.0.6"]),  // already there (even OFF): left alone
+  L.addFound(R("a"), ["http://LOCALHOST:11434", "x", "x:11434"]),   // a found localhost is not added, no doubles
+  L.addFound(R(["localhost", false], "a"), []),                     // nothing found: only localhost goes last
+  L.addFound(R("a"), ["", "  ", null]),
+  L.addFound(R("localhost"), Array.from({ length: 30 }, (_, i) => "10.0.1." + i)).length,
+  L.addFound(R("localhost"), Array.from({ length: 30 }, (_, i) => "10.0.1." + i)).at(-1).address,
+];
 out.first = [L.firstOn(R(["a", false], "b")), L.firstOn([])];
 out.serialize = L.serializeHosts(R("a", ["b", false]));
 let ok = true;
@@ -90,6 +100,14 @@ class TestHostListLogic(unittest.TestCase):
         self.assertEqual(out["remove"], [rows("a", "c"), rows("a"), []])
         self.assertEqual(out["replace"], [rows("a", ("c", False)), rows("a", "b"), rows("a")])
         self.assertEqual(out["move"], [rows("b", "c", "a"), rows("c", "a", "b"), rows("a", "b")])
+        self.assertEqual(out["found"], [
+            rows("10.0.0.5", "10.0.0.9", "localhost"),
+            rows("a", "b", "10.0.0.5", "localhost"),
+            rows("a", ("10.0.0.5", False), "10.0.0.6"),
+            rows("a", "x"),
+            rows("a", ("localhost", False)),  # moved to the end, its OFF kept
+            rows("a"),
+            16, "localhost"])
         self.assertEqual(out["first"], ["b", "localhost"])
         self.assertEqual(out["serialize"], '[{"address":"a","enabled":true},{"address":"b","enabled":false}]')
         self.assertTrue(out["invariant"])

@@ -2,7 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { openOllamaPicker } from "./bart_ollama_picker.js";
 import { openHostPicker, pingHost } from "./bart_ollama_hosts.js";
-import { STATUS, addHost, firstOn, hostKey, moveRow, parseHosts, removeAt, replaceAt, serializeHosts, toggleHost } from "./bart_host_list_logic.js";
+import { STATUS, addFound, addHost, firstOn, hostKey, moveRow, parseHosts, removeAt, replaceAt, serializeHosts, toggleHost } from "./bart_host_list_logic.js";
 import { attachRowDrag } from "./bart_row_drag.js";
 import { addressesOfOtherNodes, hideWidget, widgetOf } from "./bart_ollama_common.js";
 
@@ -77,6 +77,8 @@ function setupHosts(node, addressWidget, listStore) {
             taken: rows.map((row) => row.address),
             model: model(),
             onSelect: (address) => commit(index === null ? addHost(rows, address) : replaceAt(rows, index, address)),
+            // adding (not changing a row): a search of the network may add several, localhost stays last
+            onFound: index === null ? (addresses) => commit(addFound(rows, addresses)) : null,
         });
     }
 

@@ -5,7 +5,7 @@
 //
 // Like the other pickers of this pack it is opened from a real DOM <button> and ignores taps in its first moments,
 // so the finger that opened it cannot choose anything.
-import { STATUS, addHost, hostKey, moveRow, removeAt, toggleHost } from "./bart_host_list_logic.js";
+import { STATUS, addFound, addHost, hostKey, moveRow, removeAt, toggleHost } from "./bart_host_list_logic.js";
 import { attachRowDrag } from "./bart_row_drag.js";
 
 const TAP_GUARD_MS = 350;
@@ -32,6 +32,58 @@ export function pingHost(address, model, force = false) {
     }).catch((error) => ({ state: "down", detail: String((error && error.message) || error), seconds: 0 }));
     pings.set(key, { at: Date.now(), promise });
     return promise;
+}
+
+let scanning = null;
+
+// What the computer running ComfyUI finds on its own private networks (POST /easy_ollama/discover, see ollama_chat/discover.py):
+// {networks, scanned, found: [{address, detail, seconds}], seconds, complete}. One scan at a time.
+export function findServers() {
+    if (scanning) return scanning;
+    scanning = fetch("/easy_ollama/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+    }).then(async (resp) => {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) throw new Error(data.error || "HTTP " + resp.status);
+        return data;
+    }).finally(() => {
+        scanning = null;
+    });
+    return scanning;
+}
+
+// the words under the search button
+function scanSummary(data) {
+    const where = (data.networks || []).join(", ") || "no private network";
+    if (!data.networks || !data.networks.length) return "This computer is not on a private network (192.168.x.x, 10.x.x.x, 172.16-31.x.x): nothing to search.";
+    const tail = `${data.scanned} addresses of ${where} asked in ${data.seconds} s` + (data.complete ? "" : " (stopped at the time limit)");
+    if (!data.found.length) return `No Ollama server found: ${tail}. It must listen on the network (OLLAMA_HOST=0.0.0.0) on port 11434.`;
+    return `Found ${data.found.length}: ${data.found.map((f) => f.address).join(", ")} (${tail}).`;
+}
+
+// the button and the line under it that both screens show; `onFound(addresses)` gets the addresses found, in order
+function makeFinder(onFound) {
+    const button = el("button", "eoh-btn", "🔍 Find Ollama servers on the network");
+    button.type = "button";
+    const line = el("div", "eoh-note", "Asks the addresses of this computer's own network (port 11434) for an Ollama. Found servers are added in order, localhost stays last.");
+    async function run() {
+        button.disabled = true;
+        button.textContent = "⏳ Looking…";
+        line.textContent = "Asking the addresses of the local network, this takes a few seconds…";
+        try {
+            const data = await findServers();
+            line.textContent = scanSummary(data);
+            if (data.found && data.found.length) onFound(data.found.map((f) => f.address));
+        } catch (error) {
+            line.textContent = "⚠ " + String((error && error.message) || error);
+        } finally {
+            button.disabled = false;
+            button.textContent = "🔍 Find Ollama servers on the network";
+        }
+    }
+    return { button, line, run };
 }
 
 function loadKnown() {
@@ -89,6 +141,8 @@ const STYLE = `
 .eoh-sub{margin:16px 2px 8px;font-size:13px;opacity:.75}
 .eoh-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
 @media (max-width:520px){.eoh-grid{grid-template-columns:minmax(0,1fr)}}
+.eoh-findbar{padding:8px 10px 0;display:flex}
+.eoh-findbar .eoh-btn{flex:1}
 .eoh-foot{padding:6px 12px calc(6px + env(safe-area-inset-bottom));font-size:12px;opacity:.75;border-top:1px solid #333}
 `;
 
@@ -114,7 +168,7 @@ let openScreen = null;
  * cards (besides the ones remembered), `model` the model the node needs (so a card can say whether the server has it),
  * `taken` the addresses already on the node. `onSelect(address)` gets the chosen or typed one.
  */
-export function openHostPicker({ current = "", known = [], taken = [], model = "", onSelect }) {
+export function openHostPicker({ current = "", known = [], taken = [], model = "", onSelect, onFound = null }) {
     if (openScreen) openScreen.close();
     injectStyle();
     const guardFrom = performance.now();
@@ -145,7 +199,20 @@ export function openHostPicker({ current = "", known = [], taken = [], model = "
     );
     const list = el("div", "eoh-list");
     const foot = el("div", "eoh-foot", "Dots: green answers and has the model · yellow answers without the model · orange busy · red not answering.");
-    panel.append(head, note, list, foot);
+    panel.append(head, note);
+    if (onFound) {
+        const finder = makeFinder((addresses) => {
+            close();
+            onFound(addresses);
+        });
+        finder.button.addEventListener("click", () => {
+            if (!guarded()) finder.run();
+        });
+        const bar = el("div", "eoh-findbar");
+        bar.append(finder.button);
+        panel.append(bar, finder.line);
+    }
+    panel.append(list, foot);
     overlay.appendChild(panel);
 
     let closed = false;
@@ -279,13 +346,23 @@ export function openHostList({ rows, known = [], model = "", onChange }) {
         "The node asks the servers from the top, and goes on to the next one when a server does not answer, is busy or does not have the model" +
             (model ? ` (${model})` : "") + ". Drag ⋮⋮ to change the order. One server always stays ON."
     );
+    const finder = makeFinder((addresses) => {
+        const before = current.length;
+        change(addFound(current, addresses));
+        finder.line.textContent += current.length > before ? " Added to the list." : " They are on the list already.";
+    });
+    finder.button.addEventListener("click", () => {
+        if (!guarded()) finder.run();
+    });
+    const findBar = el("div", "eoh-findbar");
+    findBar.append(finder.button);
     const scroll = el("div", "eoh-scroll");
     const rowsBox = el("div", "eoh-rows");
     const sub = el("div", "eoh-sub", "Other known addresses: tap one to add it");
     const grid = el("div", "eoh-grid");
     scroll.append(rowsBox, sub, grid);
     const foot = el("div", "eoh-foot", "Dots: green answers and has the model · yellow answers without the model · orange busy · red not answering.");
-    panel.append(head, note, scroll, foot);
+    panel.append(head, note, findBar, finder.line, scroll, foot);
     overlay.appendChild(panel);
 
     let closed = false;
