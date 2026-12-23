@@ -2,7 +2,7 @@ import hashlib
 import inspect
 import logging
 
-from . import metadata
+from . import bypass as bypass_mode, metadata
 from .selection import (
     StackError,
     active,
@@ -79,6 +79,15 @@ class LoraSelector:
                     "tooltip": "Off = the LoRAs go to the model only and the CLIP passes through untouched "
                                "(what most Flux / Wan / video LoRAs want).",
                 }),
+                # appended last: widgets_values are positional, so older workflows keep loading (they get the default, off)
+                "bypass": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Apply the LoRAs the way \"Load LoRA (Bypass, Model Only)\" does: the model's weights are not "
+                               "changed, each LoRA is computed next to the layer (output = layer(x) + lora(x)). Use it for "
+                               "quantised models (NVFP4, FP8, GGUF), where merging a LoRA means unpacking the weights, adding "
+                               "it and packing them again, which costs quality. Model only: the CLIP passes through untouched. "
+                               "Any number of LoRAs stack (unlike chaining the core bypass nodes, where only the last one is left).",
+                }),
             },
         }
 
@@ -109,13 +118,13 @@ class LoraSelector:
         return True
 
     @classmethod
-    def IS_CHANGED(cls, loras="[]", **_):
+    def IS_CHANGED(cls, loras="[]", bypass=False, **_):
         # a LoRA file replaced under the same name must run the node again
         try:
             import os
 
             stack = active(parse_stack(loras))
-            parts = [loras]
+            parts = [loras, f"bypass={bool(bypass)}"]
             for row in stack:
                 stat = os.stat(_path_of(row["name"]))
                 parts.append(f"{row['name']}|{stat.st_mtime_ns}|{stat.st_size}")
@@ -123,13 +132,16 @@ class LoraSelector:
             return float("nan")
         return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
-    def apply(self, model, loras="[]", clip=None, apply_to_clip=True):
+    def apply(self, model, loras="[]", clip=None, apply_to_clip=True, bypass=False):
         try:
             rows = active(parse_stack(loras))
         except StackError as exc:
             raise RuntimeError(f"Lora Selector: {exc}") from None
         warnings = []
-        use_clip = clip is not None and apply_to_clip
+        bypass = bypass is True  # an older workflow may hold a null here
+        use_clip = clip is not None and apply_to_clip and not bypass
+        if bypass and clip is not None and apply_to_clip:
+            warnings.append("bypass mode applies the LoRAs to the model only: the CLIP is passed through untouched")
         infos, families = [], {}
         notes = _notes() if rows else {}
         for row in rows:
@@ -141,7 +153,17 @@ class LoraSelector:
             strength_clip = strength_model if row["strength_clip"] is None else row["strength_clip"]
             lora, lora_metadata = _load_file(path)
             try:
-                if use_clip:
+                if bypass:
+                    if strength_model != 0:
+                        try:
+                            model, report = bypass_mode.apply_lora(model, lora, strength_model)
+                        except bypass_mode.BypassUnavailable as exc:
+                            raise RuntimeError(f"Lora Selector: {exc}. Switch bypass off.") from None
+                        if not report["layers"] and not report["patches"]:
+                            warnings.append(f"{row['name']}: matches no layer of this model, nothing was applied")
+                        elif report["missing"]:
+                            warnings.append(f"{row['name']}: {report['missing']} parts of it have no layer in this model")
+                elif use_clip:
                     try:
                         model, clip = _apply(model, clip, lora, strength_model, strength_clip, lora_metadata)
                     except Exception as exc:  # a CLIP the LoRA cannot be applied to (video models, ...): the model still gets it

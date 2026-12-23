@@ -111,7 +111,9 @@ app.registerExtension({
             const clipLinked = () => {
                 const input = (node.inputs || []).find((i) => i.name === "clip");
                 const toggle = (node.widgets || []).find((w) => w.name === "apply_to_clip");
-                return !!input && input.link != null && (!toggle || toggle.value !== false);
+                const bypass = (node.widgets || []).find((w) => w.name === "bypass");
+                // bypass mode is model only: the CLIP strength means nothing there
+                return !!input && input.link != null && (!toggle || toggle.value !== false) && !(bypass && bypass.value === true);
             };
             let notes = []; // what the last run said about the LoRAs (compatibility, a CLIP they did not fit)
 
@@ -264,8 +266,9 @@ app.registerExtension({
                 notes = Array.isArray(lines) ? lines.filter((l) => typeof l === "string") : [];
                 render();
             };
-            const toggleWidget = (node.widgets || []).find((w) => w.name === "apply_to_clip");
-            if (toggleWidget) {
+            for (const name of ["apply_to_clip", "bypass"]) {
+                const toggleWidget = (node.widgets || []).find((w) => w.name === name);
+                if (!toggleWidget) continue;
                 const original = toggleWidget.callback;
                 toggleWidget.callback = function () {
                     const out = original ? original.apply(this, arguments) : undefined;
