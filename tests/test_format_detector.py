@@ -1,6 +1,9 @@
 import importlib.util
+import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -279,7 +282,7 @@ class TestNode(unittest.TestCase):
     def test_crop_image_is_on_by_default_and_last_so_old_workflows_keep_loading(self):
         spec = self.nodes.FormatDetector.INPUT_TYPES()
         self.assertTrue(spec["optional"]["crop_image"][1]["default"])
-        self.assertEqual(list(spec["optional"]), ["image", "custom_ratio", "crop_image"])
+        self.assertEqual(list(spec["optional"]), ["image", "custom_ratio", "crop_image", "random_formats", "seed"])
         _, _, image, _, _, _ = self.node.detect("16:9", 0.25, False, self.gradient(40, 40))  # the default: cropped
         self.assertEqual(tuple(image.shape[1:3]), (384, 672))
 
@@ -310,6 +313,63 @@ class TestNode(unittest.TestCase):
         self.assertEqual(spec["optional"]["image"][0], "IMAGE")
         self.assertEqual(self.nodes.FormatDetector.RETURN_NAMES, ("width", "height", "image", "aspect", "ratio", "info"))
         self.assertEqual(self.nodes.FormatDetector.CATEGORY, "Bart's nodes/Image")
+
+
+class TestRandomFormat(unittest.TestCase):
+    def test_the_list_is_read_in_the_order_of_the_formats_and_each_once(self):
+        self.assertEqual(selection.parse_formats(" 9:16, 16:9 ,9:16,"), ["16:9", "9:16"])
+
+    def test_an_empty_or_unknown_list_is_refused(self):
+        for text in ("", " , ", None, "16:9,7:5", "auto", "custom", "random"):
+            with self.assertRaises(selection.FormatError, msg=repr(text)):
+                selection.parse_formats(text)
+
+    def test_the_same_seed_gives_the_same_format_and_every_listed_one_comes_up(self):
+        picks = [selection.pick_format("1:1,16:9,9:16", seed) for seed in range(60)]
+        self.assertEqual(picks, [selection.pick_format("9:16,1:1,16:9", seed) for seed in range(60)])
+        self.assertEqual(set(picks), {"16:9", "9:16", "1:1"})
+
+    def test_the_node_uses_only_the_chosen_formats_and_says_so(self):
+        node = module("format_detector.nodes").FormatDetector()
+        for seed in range(10):
+            width, height, image, aspect, _, info = node.detect("random", 1.03, random_formats="4:3,3:4", seed=seed)
+            self.assertIn(aspect, ("4:3", "3:4"))
+            self.assertEqual(width > height, aspect == "4:3")
+            self.assertIsNone(image)
+            self.assertIn(f"random of 4:3, 3:4; seed {seed}", info)
+
+    def test_a_bad_list_is_refused_only_when_random_is_chosen(self):
+        validate = module("format_detector.nodes").FormatDetector.VALIDATE_INPUTS
+        self.assertIsInstance(validate(format="random", random_formats=""), str)
+        self.assertIs(validate(format="16:9", random_formats=""), True)
+
+    def test_the_run_hands_the_info_to_the_frontend(self):
+        nodes = module("format_detector.nodes")
+        out = nodes.FormatDetector().run(format="1:1", megapixels=1.0)
+        self.assertEqual(out["ui"]["format_info"], [out["result"][-1]])
+        self.assertEqual(nodes.FormatDetector.FUNCTION, "run")
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestPanelLists(unittest.TestCase):
+    def run_js(self, expression):
+        script = f"import * as f from './js/bart_format_logic.js'; console.log(JSON.stringify({expression}));"
+        out = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_the_buttons_offer_the_formats_the_node_knows(self):
+        self.assertEqual(self.run_js("f.FORMATS"), list(selection.FORMATS))
+        self.assertEqual(self.run_js("[...f.LANDSCAPE, ...f.PORTRAIT, '1:1'].sort()"), sorted(selection.FORMATS))
+        self.assertEqual(self.run_js("[f.AUTO, f.RANDOM, f.CUSTOM]"), [selection.AUTO, selection.RANDOM, selection.CUSTOM])
+
+    def test_the_pool_is_written_the_way_the_node_reads_it_and_never_emptied(self):
+        text = self.run_js("f.serializePool(f.togglePool(f.parsePool('9:16, nonsense'), '16:9'))")
+        self.assertEqual(text, "16:9,9:16")
+        self.assertEqual(selection.parse_formats(text), ["16:9", "9:16"])
+        self.assertEqual(self.run_js("f.togglePool(['4:3'], '4:3')"), ["4:3"])
 
 
 if __name__ == "__main__":

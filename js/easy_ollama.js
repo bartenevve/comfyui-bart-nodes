@@ -4,11 +4,51 @@ import { openOllamaPicker } from "./bart_ollama_picker.js";
 import { openHostPicker, pingHost } from "./bart_ollama_hosts.js";
 import { STATUS, addFound, addHost, firstOn, hostKey, moveRow, parseHosts, removeAt, replaceAt, serializeHosts, toggleHost } from "./bart_host_list_logic.js";
 import { attachRowDrag } from "./bart_row_drag.js";
-import { addressesOfOtherNodes, hideWidget, widgetOf } from "./bart_ollama_common.js";
+import { addressesOfOtherNodes, hideWidget, limitHeight, widgetOf } from "./bart_ollama_common.js";
 
 const NODE_NAME = "BartEasyOllama";
 const BUTTON_LABEL = "✨ Generate answer now";
 const PREVIEW_ID = "__easy_ollama_generate_preview";
+
+// The order the values are saved in (the order of the node's inputs), whatever the order of the widgets on screen, so
+// workflows of every version keep loading and the Python side knows where the answer is.
+const SAVED = ["address", "model", "prompt", "settings", "answer", "think", "use_answer", "addresses", "system"];
+
+// The widgets from top to bottom: what is asked where, then the texts that go in, then the answer and what makes it.
+const LAYOUT = [
+    "address", "model", "📋 Choose model…", "think", "🧪 Test thinking", "easy_ollama_think_status",
+    "label_system", "system", "label_prompt", "prompt", "label_settings", "settings",
+    "label_answer", "answer", "use_answer", BUTTON_LABEL, "🗑 Clear answer", "addresses",
+];
+
+function addLabel(node, name, text) {
+    const el = document.createElement("div");
+    el.textContent = text;
+    el.style.cssText = "font-size:12px;line-height:16px;opacity:.7;padding:0 4px;overflow:hidden;white-space:nowrap;pointer-events:none;";
+    const widget = node.addDOMWidget(name, "easy_ollama_label", el, { serialize: false, margin: 4, getValue: () => "", setValue: () => {} });
+    widget.serialize = false;
+    limitHeight(widget, 24, 24);
+}
+
+// labels, the order on screen and who grows when the node is made taller
+function layout(node) {
+    addLabel(node, "label_system", "System prompt (type here or connect a text)");
+    addLabel(node, "label_prompt", "Prompt");
+    addLabel(node, "label_settings", "Settings (JSON)");
+    addLabel(node, "label_answer", "Answer (filled: Ollama is not asked)");
+    const first = LAYOUT.map((name) => widgetOf(node, name)).filter(Boolean);
+    node.widgets.splice(0, node.widgets.length, ...first, ...node.widgets.filter((widget) => !first.includes(widget)));
+    // a text that comes from another node leaves nothing to type: its field takes no room
+    const linked = (name) => (node.inputs || []).some((input) => input.name === name && input.link != null);
+    for (const [name, min, max] of [["system", 60, 220], ["prompt", 90, undefined]]) {
+        const widget = widgetOf(node, name);
+        if (!widget || !widget.options) continue;
+        widget.options.getMinHeight = () => (linked(name) ? 22 : min);
+        widget.options.getMaxHeight = () => (linked(name) ? 22 : max);
+    }
+    limitHeight(widgetOf(node, "settings"), 100, 190);
+    limitHeight(widgetOf(node, "answer"), 90);
+}
 
 function rowButton(label, extra = "") {
     const b = document.createElement("button");
@@ -39,8 +79,10 @@ function setupHosts(node, addressWidget, listStore) {
         setValue: (value) => {
             legacy = String(value || "");
         },
-        getMinHeight: () => 8 + (rows.length + 1) * 50 + (rows.filter((row) => row.enabled).length > 1 ? 40 : 0),
     });
+    const listHeight = () => 8 + (rows.length + 1) * 50 + (rows.filter((row) => row.enabled).length > 1 ? 40 : 0);
+    dom.options.getMinHeight = listHeight;
+    dom.options.getMaxHeight = listHeight; // the list is as high as its rows: the room of a taller node is for the texts
     node.widgets.splice(node.widgets.indexOf(dom), 1);
     node.widgets.splice(position, 1, dom);
 
@@ -250,8 +292,14 @@ app.registerExtension({
             const listStore = widgetOf(node, "addresses");
             if (addressWidget && listStore) setupHosts(node, addressWidget, listStore);
 
+            const addButton = (name, onClick) => {
+                const widget = node.addWidget("button", name, null, onClick);
+                widget.serialize = false;
+                widget.options.serialize = false;
+                return widget;
+            };
             let busy = false;
-            const button = node.addWidget("button", BUTTON_LABEL, null, async () => {
+            const button = addButton(BUTTON_LABEL, async () => {
                 if (busy) return;
                 busy = true;
                 const label = (text) => {
@@ -282,14 +330,14 @@ app.registerExtension({
                 }
             });
             // empties the box: the next run asks Ollama again
-            node.addWidget("button", "🗑 Clear answer", null, () => {
+            addButton("🗑 Clear answer", () => {
                 const answerWidget = widgetOf(node, "answer");
                 if (!answerWidget) return;
                 answerWidget.value = "";
                 app.graph.setDirtyCanvas(true, true);
             });
             // the model list of the server the node points at, on a screen of its own (the model field stays editable)
-            node.addWidget("button", "📋 Choose model…", null, () => {
+            addButton("📋 Choose model…", () => {
                 const modelWidget = widgetOf(node, "model");
                 const addressWidget = widgetOf(node, "address");
                 if (!modelWidget || !addressWidget) return;
@@ -307,9 +355,9 @@ app.registerExtension({
             // asks the chosen model, with the chosen think value, whether it works
             const status = document.createElement("div");
             status.style.cssText = "font-size:12px;line-height:1.35;padding:2px 6px;word-break:break-word;opacity:.9;";
-            status.textContent = "Pick a think value and press 🧪 to check it with the chosen model.";
+            status.textContent = "🧪 checks the think value with the chosen model.";
             let testing = false;
-            const testButton = node.addWidget("button", "🧪 Test thinking", null, async () => {
+            const testButton = addButton("🧪 Test thinking", async () => {
                 if (testing) return;
                 const get = (name) => (widgetOf(node, name) || {}).value;
                 testing = true;
@@ -337,25 +385,42 @@ app.registerExtension({
                     app.graph.setDirtyCanvas(true, true);
                 }
             });
-            node.addDOMWidget("easy_ollama_think_status", "status", status, { serialize: false, getMinHeight: () => 44 });
+            const statusWidget = node.addDOMWidget("easy_ollama_think_status", "status", status, { serialize: false });
+            statusWidget.serialize = false;
+            limitHeight(statusWidget, 44, 44);
+            status.style.overflow = "auto";
+            layout(node);
+            node.easyOllamaDefaults = Object.fromEntries(SAVED.map((name) => [name, (widgetOf(node, name) || {}).value]));
+            // not the list of this new node: a workflow from before the list must get its own `address` into it
+            node.easyOllamaDefaults.addresses = "[]";
             node.setSize([Math.max(node.size[0], 360), Math.max(node.size[1], node.computeSize()[1])]);
             return result;
         };
 
-        // a workflow saved before the think choice existed (or by the version that had a button in its place) holds a
-        // null there: it means "default"
+        const onSerialize = nodeType.prototype.onSerialize;
+        nodeType.prototype.onSerialize = function (data) {
+            if (onSerialize) onSerialize.apply(this, arguments);
+            data.widgets_values = SAVED.map((name) => (widgetOf(this, name) || {}).value ?? null);
+        };
+
+        // ComfyUI hands the saved values out by the order of the widgets on screen, which is not the order they are
+        // saved in: put each one where it belongs. What an older workflow does not hold (or holds as a button's null,
+        // such as `think`, the switch, the server list and the system prompt once did) gets its default.
         const onConfigure = nodeType.prototype.onConfigure;
-        nodeType.prototype.onConfigure = function () {
+        nodeType.prototype.onConfigure = function (info) {
             const result = onConfigure ? onConfigure.apply(this, arguments) : undefined;
-            const think = widgetOf(this, "think");
-            const values = (think && think.options && think.options.values) || [];
-            if (think && !values.includes(think.value)) think.value = "default";
-            // an older workflow holds a button's null where the switch now sits: that must not turn the answer off
-            const use = widgetOf(this, "use_answer");
-            if (use && typeof use.value !== "boolean") use.value = true;
-            // an older workflow holds a button's null where the server list now sits
-            const list = widgetOf(this, "addresses");
-            if (list && typeof list.value !== "string") list.value = "[]";
+            const saved = info && info.widgets_values;
+            if (Array.isArray(saved) && this.easyOllamaDefaults) {
+                SAVED.forEach((name, i) => {
+                    const widget = widgetOf(this, name);
+                    if (!widget) return;
+                    const value = saved[i];
+                    let fits = typeof value === "string";
+                    if (name === "use_answer") fits = typeof value === "boolean";
+                    if (name === "think") fits = ((widget.options && widget.options.values) || []).includes(value);
+                    widget.value = fits ? value : this.easyOllamaDefaults[name];
+                });
+            }
             if (this.easyOllamaHostsRestore) this.easyOllamaHostsRestore();
             return result;
         };

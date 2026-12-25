@@ -1,6 +1,7 @@
 """The arithmetic of Format Detector: which format fits an image, the size for a number of megapixels, the box to
 cut out of the image. Pure Python, no torch."""
 import math
+import random
 
 # (width, height) of every format of the list. The order is the order of the dropdown and the tie-break of "auto".
 FORMATS = {
@@ -20,7 +21,10 @@ FORMATS = {
 }
 AUTO = "auto"
 CUSTOM = "custom"
-CHOICES = [AUTO, *FORMATS, CUSTOM]
+RANDOM = "random"  # one of the formats of `random_formats`, chosen by the seed
+CHOICES = [AUTO, *FORMATS, RANDOM, CUSTOM]
+DEFAULT_RANDOM_FORMATS = "16:9,9:16"
+MAX_SEED = 0x7FFFFFFF  # the frontend's seed widget: bigger values lose precision in JavaScript
 DEFAULT_FORMAT = "16:9"  # H3's own default (1344 x 768): what "auto" falls back to without an image
 
 MULTIPLE = 32  # MiniMax H3 works on a canvas whose sides are multiples of 32
@@ -54,6 +58,22 @@ def parse_ratio(text):
     if not 0.05 <= ratio <= 20:
         raise FormatError(f"custom_ratio {text!r} is too extreme (use a ratio between 1:20 and 20:1)")
     return first, second
+
+
+def parse_formats(text):
+    """The formats of a comma separated list, in the order of FORMATS and each once."""
+    names = {part.strip() for part in (text or "").split(",") if part.strip()}
+    unknown = sorted(names - set(FORMATS))
+    if unknown:
+        raise FormatError(f"random_formats: unknown format {', '.join(unknown)} (known: {', '.join(FORMATS)})")
+    if not names:
+        raise FormatError("random_formats is empty: choose at least one format")
+    return [name for name in FORMATS if name in names]
+
+
+def pick_format(text, seed):
+    """One of the listed formats; the same seed gives the same one."""
+    return random.Random(int(seed)).choice(parse_formats(text))
 
 
 def closest_format(width, height):

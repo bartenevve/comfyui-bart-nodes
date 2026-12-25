@@ -20,3 +20,11 @@ export function addressesOfOtherNodes(graph, node, parseHosts) {
         .filter((other) => other !== node && OLLAMA_NODES.includes(other.type))
         .flatMap((other) => parseHosts((widgetOf(other, "addresses") || {}).value, "").map((row) => row.address));
 }
+
+// How high an HTML widget may be. Without a maximum every one of them takes an equal share of a node that is made
+// taller, so lists and one-line texts grew while the text fields stayed small.
+export function limitHeight(widget, min, max) {
+    if (!widget || !widget.options) return;
+    widget.options.getMinHeight = () => min;
+    if (max !== undefined) widget.options.getMaxHeight = () => max;
+}

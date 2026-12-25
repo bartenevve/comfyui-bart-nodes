@@ -875,7 +875,7 @@ class TestNode(WithServer):
 
     def test_the_answer_input_comes_after_settings(self):
         optional = list(self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
-        self.assertEqual(optional, ["images", "settings", "answer", "think", "use_answer", "addresses"])
+        self.assertEqual(optional, ["images", "settings", "answer", "think", "use_answer", "addresses", "system"])
 
     def test_schema(self):
         spec = self.nodes.BartEasyOllama.INPUT_TYPES()
@@ -946,6 +946,30 @@ class TestSimpleNode(WithServer):
         self.assertIsNot(self.simple, self.nodes.BartEasyOllama)
         self.assertIn("answer", self.nodes.BartEasyOllama.INPUT_TYPES()["optional"])
         self.assertNotIn("answer", self.simple.INPUT_TYPES()["optional"])
+
+
+class TestSystemPrompt(unittest.TestCase):
+    def test_it_goes_to_ollama_as_a_message_of_its_own(self):
+        body = client.build_body("m", "hello", (), {}, {"system": "be brief", "keep_alive": "5m"})
+        self.assertEqual(body["messages"], [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello"}])
+        self.assertNotIn("system", body)
+        self.assertEqual(body["keep_alive"], "5m")
+
+    def test_an_empty_one_is_not_sent(self):
+        for top in ({}, {"system": ""}, {"system": "  "}):
+            self.assertEqual(len(client.build_body("m", "hello", (), {}, top)["messages"]), 1, top)
+
+    def test_the_node_field_replaces_the_one_of_the_settings_and_an_empty_field_leaves_it(self):
+        sent = []
+
+        def fake(base, body, timeout):
+            sent.append(body["messages"][0])
+            return 200, json.dumps({"message": {"content": "ok"}})
+
+        with mock.patch.object(client, "post_chat", fake):
+            client.run("localhost", "m", "p", settings='{"system": "from settings"}', system="from the field")
+            client.run("localhost", "m", "p", settings='{"system": "from settings"}', system="")
+        self.assertEqual([m["content"] for m in sent], ["from the field", "from settings"])
 
 
 if __name__ == "__main__":

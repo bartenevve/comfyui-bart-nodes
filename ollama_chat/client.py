@@ -204,7 +204,13 @@ def build_body(model, prompt, images, options, top):
     message = {"role": "user", "content": prompt}
     if images:
         message["images"] = list(images)
-    body = {"model": model, "messages": [message], "stream": False}
+    top = dict(top)
+    system = top.pop("system", None)
+    messages = [message]
+    # /api/chat has no `system` field (it is silently ignored there): the system prompt is a message of its own
+    if isinstance(system, str) and system.strip():
+        messages.insert(0, {"role": "system", "content": system})
+    body = {"model": model, "messages": messages, "stream": False}
     if options:
         body["options"] = options
     body.update(top)
@@ -309,9 +315,10 @@ def describe_response(data, options):
     return lines
 
 
-def run(address, model, prompt, images=(), settings="", think="default", addresses=""):
+def run(address, model, prompt, images=(), settings="", think="default", addresses="", system=""):
     """Ask Ollama. Returns (text, debug): never raises, every failure is described in `debug`.
 
+    `system` is the node's system prompt; filled, it replaces a `system` of the settings.
     `think` is the node's choice (see THINK_CHOICES); anything but "default" replaces a `think` of the settings.
     `addresses` is the node's list of servers (see parse_hosts): they are asked in order, and the next one is
     tried when a server does not answer, is busy or does not have the model. Without a list, `address` alone.
@@ -328,6 +335,8 @@ def run(address, model, prompt, images=(), settings="", think="default", address
         chosen = think_value(think)
         if chosen is not None:
             top = {**top, "think": chosen}
+        if isinstance(system, str) and system.strip():
+            top = {**top, "system": system}
         timeout = node_number(node, "timeout", DEFAULT_TIMEOUT, 1)
         connect_timeout = node_number(node, "connect_timeout", DEFAULT_CONNECT_TIMEOUT, 1)
         body = build_body(model, prompt, images, options, top)

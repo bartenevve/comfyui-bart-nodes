@@ -107,6 +107,13 @@ class BartEasyOllama:
                     "tooltip": "The Ollama servers in the order they are asked: the next one is tried when a server does not "
                                "answer, is busy (HTTP 429 / 503) or does not have the model. Empty: only `address`.",
                 }),
+                # last in the list, so older workflows keep loading; on the node it sits above the prompt
+                "system": ("STRING", {
+                    "default": "",
+                    "multiline": True,
+                    "tooltip": "The system prompt: instructions for the model, sent ahead of the prompt. Type it here or connect "
+                               "a text from another node. Filled, it replaces a \"system\" written in settings.",
+                }),
             },
         }
 
@@ -157,11 +164,11 @@ class BartEasyOllama:
         return True
 
     def execute(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, answer="", think="default",
-                use_answer=True, addresses="[]", unique_id=None, extra_pnginfo=None):
+                use_answer=True, addresses="[]", system="", unique_id=None, extra_pnginfo=None):
         if use_answer is not False and (answer or "").strip():
             kept = answer.strip()
             return {"result": (kept, f"saved answer used: {len(kept)} characters from the answer box, Ollama was not called")}
-        text, debug = self.chat(address, model, prompt, images, settings, think, addresses)
+        text, debug = self.chat(address, model, prompt, images, settings, think, addresses, system)
         if not text:
             # nothing to keep: the box stays as it is, and the frontend (the Generate button) is told why
             reason = next((line for line in debug.splitlines() if line.startswith("ERROR")), "Ollama sent an empty answer")
@@ -170,7 +177,8 @@ class BartEasyOllama:
         put_answer_in_workflow(extra_pnginfo, unique_id, text)
         return {"ui": {"answer": [text]}, "result": (text, debug)}
 
-    def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, think="default", addresses="[]"):
+    def chat(self, address, model, prompt, images=None, settings=client.DEFAULT_SETTINGS, think="default", addresses="[]",
+             system=""):
         prelude = []
         encoded = []
         if images is not None:
@@ -181,7 +189,7 @@ class BartEasyOllama:
                 prelude.append("images sent: " + ", ".join(labels))
             except (client.SettingsError, ValueError, TypeError, AttributeError) as exc:
                 return ("", f"ERROR: the images could not be prepared: {exc}")
-        text, debug = client.run(address, model, prompt, encoded, settings, think if think in client.THINK_CHOICES else "default", addresses)
+        text, debug = client.run(address, model, prompt, encoded, settings, think if think in client.THINK_CHOICES else "default", addresses, system)
         return (text, "\n".join(prelude + [debug]) if prelude else debug)
 
 

@@ -3,13 +3,18 @@ from .selection import (
     CHOICES,
     CUSTOM,
     DEFAULT_FORMAT,
+    DEFAULT_RANDOM_FORMATS,
     FORMATS,
     H3_MAX_PIXELS,
+    MAX_SEED,
+    RANDOM,
     FormatError,
     closest_format,
     crop_box,
     describe,
+    parse_formats,
     parse_ratio,
+    pick_format,
     size_for,
 )
 
@@ -50,7 +55,8 @@ class FormatDetector:
                 "format": (CHOICES, {
                     "default": AUTO,
                     "tooltip": "A format from the list; auto = the one nearest to the proportions of the image "
-                               "(16:9 when there is no image); custom = the ratio typed below.",
+                               "(16:9 when there is no image); random = one of the chosen formats, picked by the seed; "
+                               "custom = the ratio typed below.",
                 }),
                 "megapixels": ("FLOAT", {
                     "default": DEFAULT_MEGAPIXELS, "min": 0.05, "max": 64.0, "step": 0.01,
@@ -74,6 +80,14 @@ class FormatDetector:
                     "tooltip": "On: the image is cut around its centre to the format and scaled to width x height. "
                                "Off: the image goes out unchanged and the node only works out width, height and the format.",
                 }),
+                "random_formats": ("STRING", {
+                    "default": DEFAULT_RANDOM_FORMATS,
+                    "tooltip": "Used only when format is random: the formats to choose from, separated by commas.",
+                }),
+                "seed": ("INT", {
+                    "default": 0, "min": 0, "max": MAX_SEED, "control_after_generate": True,
+                    "tooltip": "Used only when format is random: the same seed gives the same format.",
+                }),
             },
         }
 
@@ -88,22 +102,29 @@ class FormatDetector:
         "width / height of that format.",
         "What was decided: the format, the size, how much of the image was cropped, and a note when H3's limit changed the size.",
     )
-    FUNCTION = "detect"
+    FUNCTION = "run"
     CATEGORY = "Bart's nodes/Image"
 
     @classmethod
-    def VALIDATE_INPUTS(cls, format=None, custom_ratio=None, megapixels=None):
+    def VALIDATE_INPUTS(cls, format=None, custom_ratio=None, megapixels=None, random_formats=None):
         # None = wired from another node, unknowable until execution
         try:
             if format == CUSTOM and custom_ratio is not None:
                 parse_ratio(custom_ratio)
+            if format == RANDOM and random_formats is not None:
+                parse_formats(random_formats)
             if megapixels is not None:
                 size_for(1, 1, megapixels)
         except FormatError as exc:
             return str(exc)
         return True
 
-    def detect(self, format, megapixels, limit_h3=True, image=None, custom_ratio="16:10", crop_image=True):
+    def run(self, **inputs):
+        result = self.detect(**inputs)
+        return {"ui": {"format_info": [result[-1]]}, "result": result}  # the panel on the node shows what was decided
+
+    def detect(self, format, megapixels, limit_h3=True, image=None, custom_ratio="16:10", crop_image=True,
+               random_formats=DEFAULT_RANDOM_FORMATS, seed=0):
         try:
             how, source = "", None
             if image is not None:
@@ -119,6 +140,9 @@ class FormatDetector:
                         how = f"auto: the image is {source[0] / source[1]:.2f}:1"
                     else:
                         chosen, how = DEFAULT_FORMAT, "auto: no image, so the default"
+                elif format == RANDOM:
+                    chosen = pick_format(random_formats, seed)
+                    how = f"random of {', '.join(parse_formats(random_formats))}; seed {seed}"
                 else:
                     chosen = format
                 ratio_w, ratio_h = FORMATS[chosen]

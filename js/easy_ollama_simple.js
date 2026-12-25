@@ -6,7 +6,7 @@ import { app } from "../../scripts/app.js";
 import { openOllamaPicker } from "./bart_ollama_picker.js";
 import { openHostList } from "./bart_ollama_hosts.js";
 import { firstOn, parseHosts, serializeHosts } from "./bart_host_list_logic.js";
-import { addressesOfOtherNodes, hideWidget, widgetOf } from "./bart_ollama_common.js";
+import { addressesOfOtherNodes, hideWidget, limitHeight, widgetOf } from "./bart_ollama_common.js";
 
 const NODE_NAME = "BartEasyOllamaSimple";
 
@@ -66,6 +66,8 @@ function setup(node) {
         modelButton.name = "📋 Model: " + (model ? clip(model, 32) : "choose…");
         app.graph.setDirtyCanvas(true, true);
     }
+    limitHeight(widgetOf(node, "prompt"), 90);
+    limitHeight(widgetOf(node, "settings"), 100, 190); // the room of a taller node is for the prompt
     node.easyOllamaSimpleRefresh = refresh;
     refresh();
     node.setSize([Math.max(node.size[0], 340), Math.max(node.size[1], node.computeSize()[1])]);
